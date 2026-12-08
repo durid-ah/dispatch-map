@@ -29,6 +29,15 @@ function MapController({ selectedEvent }: { selectedEvent?: GeocodedEvent | null
     }
   }, [map, selectedEvent])
 
+  // Leaflet only listens for window resizes; keep tiles filling the container
+  // when surrounding layout changes (e.g. a banner being dismissed).
+  useEffect(() => {
+    const container = map.getContainer()
+    const observer = new ResizeObserver(() => map.invalidateSize())
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [map])
+
   return null
 }
 
