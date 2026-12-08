@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AppHeader } from '@/components/layout/app-header.tsx'
 import { AppLayout } from '@/components/layout/app-layout.tsx'
+import { LocationEstimateBanner } from '@/components/layout/location-estimate-banner.tsx'
 import { useEventsQuery } from '@/features/events/api/use-events-query.ts'
 import { EventList } from '@/features/events/components/event-list.tsx'
 import type { EventWithCoords } from '@/features/events/types/index.ts'
@@ -62,6 +63,7 @@ export function DispatchPage() {
           eventCount={events?.length}
         />
       }
+      banner={<LocationEstimateBanner />}
     >
       <div className="flex flex-1 w-full h-full overflow-hidden flex-col-reverse md:flex-row">
         <EventList
