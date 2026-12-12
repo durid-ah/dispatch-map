@@ -1,17 +1,15 @@
 //! Speech-to-text transcription of speech segments.
 
-use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use anyhow::{bail, Context, Result};
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
 };
 
 use crate::config::Config;
-use crate::types::{SpeechSegment, Transcriber, TranscriptOutput};
+use crate::types::{SpeechSegment, TranscribeError, Transcriber, TranscriptOutput};
 
 const KNOWN_ARTIFACT_TAGS: &[&str] = &[
     "[blank_audio]",
@@ -118,110 +116,123 @@ pub fn average_token_probability(probs: &[f32]) -> f32 {
     ((sum / count as f64) as f32).clamp(0.0, 1.0)
 }
 
-/// Scripted outcome returned by [`MockTranscriber`].
-#[derive(Debug, Clone, PartialEq)]
-pub enum MockResponse {
-    Ok(TranscriptOutput),
-    Err(String),
-}
+/// Deterministic test doubles for [`Transcriber`], gated behind `test` or `test-util`.
+#[cfg(any(test, feature = "test-util"))]
+pub mod mock {
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::Mutex;
+    use std::time::Duration;
 
-struct MockState {
-    responses: VecDeque<MockResponse>,
-    recorded_indices: Vec<u64>,
-}
+    use crate::types::{SpeechSegment, TranscribeError, Transcriber, TranscriptOutput};
 
-/// Deterministic [`Transcriber`] test double with scripted responses, optional
-/// async latency, and per-segment failure injection.
-pub struct MockTranscriber {
-    state: Mutex<MockState>,
-    delay: Duration,
-    failures_by_segment: HashMap<u64, String>,
-    default_text: String,
-}
-
-impl MockTranscriber {
-    /// Create a [`MockTranscriber`] returning `responses` in FIFO order.
-    pub fn new(responses: Vec<MockResponse>) -> Self {
-        Self {
-            state: Mutex::new(MockState {
-                responses: VecDeque::from(responses),
-                recorded_indices: Vec::new(),
-            }),
-            delay: Duration::ZERO,
-            failures_by_segment: HashMap::new(),
-            default_text: String::new(),
-        }
+    /// Scripted outcome returned by [`MockTranscriber`].
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum MockResponse {
+        Ok(TranscriptOutput),
+        Err(String),
     }
 
-    /// Add an artificial async delay before each transcription completes.
-    pub fn with_delay(mut self, delay: Duration) -> Self {
-        self.delay = delay;
-        self
+    struct MockState {
+        responses: VecDeque<MockResponse>,
+        recorded_indices: Vec<u64>,
     }
 
-    /// Inject an error whenever `segment.segment_index == segment_index`.
-    pub fn fail_on_segment(mut self, segment_index: u64, message: impl Into<String>) -> Self {
-        self.failures_by_segment
-            .insert(segment_index, message.into());
-        self
+    /// Deterministic [`Transcriber`] test double with scripted responses, optional
+    /// async latency, and per-segment failure injection.
+    pub struct MockTranscriber {
+        state: Mutex<MockState>,
+        delay: Duration,
+        failures_by_segment: HashMap<u64, String>,
+        default_text: String,
     }
 
-    /// Fallback transcript text emitted once scripted responses are exhausted.
-    pub fn with_default_text(mut self, text: impl Into<String>) -> Self {
-        self.default_text = text.into();
-        self
-    }
-
-    /// Segment indices observed so far, in invocation order.
-    pub fn recorded_segment_indices(&self) -> Vec<u64> {
-        self.state
-            .lock()
-            .expect("MockTranscriber state mutex poisoned")
-            .recorded_indices
-            .clone()
-    }
-
-    /// Total number of `transcribe` invocations recorded.
-    pub fn call_count(&self) -> usize {
-        self.state
-            .lock()
-            .expect("MockTranscriber state mutex poisoned")
-            .recorded_indices
-            .len()
-    }
-}
-
-impl Transcriber for MockTranscriber {
-    async fn transcribe(&self, segment: &SpeechSegment) -> anyhow::Result<TranscriptOutput> {
-        if !self.delay.is_zero() {
-            tokio::time::sleep(self.delay).await;
+    impl MockTranscriber {
+        /// Create a [`MockTranscriber`] returning `responses` in FIFO order.
+        pub fn new(responses: Vec<MockResponse>) -> Self {
+            Self {
+                state: Mutex::new(MockState {
+                    responses: VecDeque::from(responses),
+                    recorded_indices: Vec::new(),
+                }),
+                delay: Duration::ZERO,
+                failures_by_segment: HashMap::new(),
+                default_text: String::new(),
+            }
         }
 
-        let scripted = {
-            let mut state = self
-                .state
+        /// Add an artificial async delay before each transcription completes.
+        pub fn with_delay(mut self, delay: Duration) -> Self {
+            self.delay = delay;
+            self
+        }
+
+        /// Inject an error whenever `segment.segment_index == segment_index`.
+        pub fn fail_on_segment(mut self, segment_index: u64, message: impl Into<String>) -> Self {
+            self.failures_by_segment
+                .insert(segment_index, message.into());
+            self
+        }
+
+        /// Fallback transcript text emitted once scripted responses are exhausted.
+        pub fn with_default_text(mut self, text: impl Into<String>) -> Self {
+            self.default_text = text.into();
+            self
+        }
+
+        /// Segment indices observed so far, in invocation order.
+        pub fn recorded_segment_indices(&self) -> Vec<u64> {
+            self.state
                 .lock()
-                .expect("MockTranscriber state mutex poisoned");
-            state.recorded_indices.push(segment.segment_index);
-            state.responses.pop_front()
-        };
-
-        if let Some(err_msg) = self.failures_by_segment.get(&segment.segment_index) {
-            bail!("{err_msg}");
+                .expect("MockTranscriber state mutex poisoned")
+                .recorded_indices
+                .clone()
         }
 
-        match scripted {
-            Some(MockResponse::Ok(output)) => Ok(output),
-            Some(MockResponse::Err(err_msg)) => bail!("{err_msg}"),
-            None => Ok(TranscriptOutput {
-                text: self.default_text.clone(),
-                avg_prob: if self.default_text.is_empty() {
-                    0.0
-                } else {
-                    1.0
-                },
-                inference_ms: self.delay.as_millis() as u64,
-            }),
+        /// Total number of `transcribe` invocations recorded.
+        pub fn call_count(&self) -> usize {
+            self.state
+                .lock()
+                .expect("MockTranscriber state mutex poisoned")
+                .recorded_indices
+                .len()
+        }
+    }
+
+    impl Transcriber for MockTranscriber {
+        async fn transcribe(
+            &self,
+            segment: &SpeechSegment,
+        ) -> Result<TranscriptOutput, TranscribeError> {
+            if !self.delay.is_zero() {
+                tokio::time::sleep(self.delay).await;
+            }
+
+            let scripted = {
+                let mut state = self
+                    .state
+                    .lock()
+                    .expect("MockTranscriber state mutex poisoned");
+                state.recorded_indices.push(segment.segment_index);
+                state.responses.pop_front()
+            };
+
+            if let Some(err_msg) = self.failures_by_segment.get(&segment.segment_index) {
+                return Err(TranscribeError::Inference(err_msg.clone()));
+            }
+
+            match scripted {
+                Some(MockResponse::Ok(output)) => Ok(output),
+                Some(MockResponse::Err(err_msg)) => Err(TranscribeError::Inference(err_msg)),
+                None => Ok(TranscriptOutput {
+                    text: self.default_text.clone(),
+                    avg_prob: if self.default_text.is_empty() {
+                        0.0
+                    } else {
+                        1.0
+                    },
+                    inference_ms: self.delay.as_millis() as u64,
+                }),
+            }
         }
     }
 }
@@ -256,27 +267,30 @@ pub struct WhisperLocalTranscriber {
 
 impl WhisperLocalTranscriber {
     /// Load the GGML Whisper model from `config.model_path` and allocate a reusable state.
-    pub fn new(config: WhisperConfig) -> Result<Self> {
+    pub fn new(config: WhisperConfig) -> Result<Self, TranscribeError> {
         if config.threads == 0 {
-            bail!("invalid Whisper threads: must be > 0");
+            return Err(TranscribeError::InvalidConfig(
+                "invalid Whisper threads: must be > 0".to_string(),
+            ));
         }
-        let threads = i32::try_from(config.threads).context("WHISPER_THREADS exceeds i32::MAX")?;
+        let threads = i32::try_from(config.threads).map_err(|_| {
+            TranscribeError::InvalidConfig("WHISPER_THREADS exceeds i32::MAX".to_string())
+        })?;
 
         WHISPER_LOGGING_ONCE.call_once(whisper_rs::install_logging_hooks);
 
         let mut ctx_params = WhisperContextParameters::new();
         ctx_params.use_gpu(cfg!(any(feature = "metal", feature = "cuda")));
 
-        let ctx =
-            WhisperContext::new_with_params(&config.model_path, ctx_params).with_context(|| {
-                format!(
-                    "failed to load Whisper GGML model from '{}'",
-                    config.model_path.display()
-                )
-            })?;
+        let ctx = WhisperContext::new_with_params(&config.model_path, ctx_params).map_err(|e| {
+            TranscribeError::ModelLoad {
+                path: config.model_path.clone(),
+                reason: e.to_string(),
+            }
+        })?;
         let state = ctx
             .create_state()
-            .context("failed to allocate initial Whisper inference state")?;
+            .map_err(|e| TranscribeError::StateInit(e.to_string()))?;
 
         Ok(Self {
             ctx: Arc::new(ctx),
@@ -288,7 +302,10 @@ impl WhisperLocalTranscriber {
 }
 
 impl Transcriber for WhisperLocalTranscriber {
-    async fn transcribe(&self, segment: &SpeechSegment) -> Result<TranscriptOutput> {
+    async fn transcribe(
+        &self,
+        segment: &SpeechSegment,
+    ) -> Result<TranscriptOutput, TranscribeError> {
         if segment.samples_f32.is_empty() {
             return Ok(TranscriptOutput {
                 text: String::new(),
@@ -305,9 +322,9 @@ impl Transcriber for WhisperLocalTranscriber {
 
         tokio::task::spawn_blocking(move || {
             let started = Instant::now();
-            let mut state = state_mutex
-                .lock()
-                .map_err(|_| anyhow::anyhow!("Whisper state mutex poisoned"))?;
+            let mut state = state_mutex.lock().map_err(|_| {
+                TranscribeError::Inference("Whisper state mutex poisoned".to_string())
+            })?;
 
             let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
             params.set_n_threads(threads);
@@ -327,16 +344,18 @@ impl Transcriber for WhisperLocalTranscriber {
 
             state
                 .full(params, &samples)
-                .context("Whisper inference failed")?;
+                .map_err(|e| TranscribeError::Inference(e.to_string()))?;
 
             let eot_id = ctx.token_eot();
             let mut raw_text = String::new();
             let mut token_probs = Vec::new();
 
             for seg in state.as_iter() {
-                let text = seg
-                    .to_str_lossy()
-                    .context("failed to read decoded Whisper segment text")?;
+                let text = seg.to_str_lossy().map_err(|e| {
+                    TranscribeError::Inference(format!(
+                        "failed to read decoded Whisper segment text: {e}"
+                    ))
+                })?;
                 if !raw_text.is_empty() && !text.is_empty() {
                     raw_text.push(' ');
                 }
@@ -365,13 +384,15 @@ impl Transcriber for WhisperLocalTranscriber {
                 inference_ms,
             })
         })
-        .await
-        .context("Whisper blocking inference task panicked")?
+        .await?
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use super::mock::{MockResponse, MockTranscriber};
     use super::*;
 
     #[test]

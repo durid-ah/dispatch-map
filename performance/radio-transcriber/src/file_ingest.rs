@@ -6,10 +6,9 @@
 //! payloads over a Tokio MPSC channel with optional real-time pacing.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -20,6 +19,31 @@ use crate::config::{
     Config, DEFAULT_AUDIO_FILE_PATH, DEFAULT_CHANNELS, DEFAULT_CHUNK_DURATION_MS,
     DEFAULT_SAMPLE_RATE, DEFAULT_SIMULATE_REALTIME,
 };
+
+/// Error returned by [`FileAudioIngester`].
+#[derive(Debug, thiserror::Error)]
+pub enum IngestError {
+    #[error("invalid ingest configuration: {0}")]
+    InvalidConfig(String),
+    #[error("audio file '{}' does not exist or is not accessible: {source}", path.display())]
+    FileNotAccessible {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("audio path '{}' is not a regular file", path.display())]
+    NotRegularFile { path: PathBuf },
+    #[error("failed to spawn ffmpeg subprocess: {0}")]
+    FfmpegSpawn(#[source] std::io::Error),
+    #[error("failed to capture ffmpeg stdout pipe")]
+    MissingStdoutPipe,
+    #[error("failed reading PCM bytes from ffmpeg stdout: {0}")]
+    StdoutRead(#[source] std::io::Error),
+    #[error("failed waiting for ffmpeg child process to exit: {0}")]
+    FfmpegWait(#[source] std::io::Error),
+    #[error("ffmpeg exited with status {status}: {detail}")]
+    FfmpegExited { status: ExitStatus, detail: String },
+}
 
 /// Bytes per PCM sample for 16-bit signed little-endian linear PCM (`s16le`).
 pub const BYTES_PER_SAMPLE: usize = 2;
@@ -107,22 +131,19 @@ impl FileAudioIngester {
     /// - Emits exact `chunk_byte_size()` chunks, plus any trailing partial chunk at EOF.
     /// - Sleeps between emissions when `simulate_realtime` is enabled.
     /// - Cleanly terminates and reaps `ffmpeg` if `tx` is closed early or on EOF.
-    pub async fn run(&self, tx: mpsc::Sender<AudioChunk>) -> Result<IngestStats> {
+    pub async fn run(&self, tx: mpsc::Sender<AudioChunk>) -> Result<IngestStats, IngestError> {
         let chunk_size = self.validate_config()?;
 
         let meta = tokio::fs::metadata(&self.config.file_path)
             .await
-            .with_context(|| {
-                format!(
-                    "audio file '{}' does not exist or is not accessible",
-                    self.config.file_path.display()
-                )
+            .map_err(|source| IngestError::FileNotAccessible {
+                path: self.config.file_path.clone(),
+                source,
             })?;
         if !meta.is_file() {
-            bail!(
-                "audio path '{}' is not a regular file",
-                self.config.file_path.display()
-            );
+            return Err(IngestError::NotRegularFile {
+                path: self.config.file_path.clone(),
+            });
         }
 
         let feed_id = derive_feed_id(&self.config.file_path);
@@ -157,12 +178,9 @@ impl FileAudioIngester {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .context("failed to spawn ffmpeg subprocess")?;
+            .map_err(IngestError::FfmpegSpawn)?;
 
-        let mut stdout = child
-            .stdout
-            .take()
-            .context("failed to capture ffmpeg stdout pipe")?;
+        let mut stdout = child.stdout.take().ok_or(IngestError::MissingStdoutPipe)?;
 
         let stderr_handle = child.stderr.take().map(|mut stderr| {
             tokio::spawn(async move {
@@ -197,7 +215,7 @@ impl FileAudioIngester {
                     if let Some(handle) = stderr_handle {
                         handle.abort();
                     }
-                    return Err(err).context("failed reading PCM bytes from ffmpeg stdout");
+                    return Err(IngestError::StdoutRead(err));
                 }
             };
 
@@ -272,10 +290,7 @@ impl FileAudioIngester {
             });
         }
 
-        let status = child
-            .wait()
-            .await
-            .context("failed waiting for ffmpeg child process to exit")?;
+        let status = child.wait().await.map_err(IngestError::FfmpegWait)?;
 
         let stderr_text = match stderr_handle {
             Some(handle) => handle.await.unwrap_or_default(),
@@ -288,7 +303,7 @@ impl FileAudioIngester {
             } else {
                 stderr_text
             };
-            bail!("ffmpeg exited with status {status}: {detail}");
+            return Err(IngestError::FfmpegExited { status, detail });
         }
 
         info!(
@@ -305,24 +320,28 @@ impl FileAudioIngester {
         })
     }
 
-    fn validate_config(&self) -> Result<usize> {
+    fn validate_config(&self) -> Result<usize, IngestError> {
         if self.config.sample_rate == 0 {
-            bail!("sample_rate must be greater than 0");
+            return Err(IngestError::InvalidConfig(
+                "sample_rate must be greater than 0".to_string(),
+            ));
         }
         if self.config.channels == 0 {
-            bail!("channels must be greater than 0");
+            return Err(IngestError::InvalidConfig(
+                "channels must be greater than 0".to_string(),
+            ));
         }
         if self.config.chunk_duration_ms == 0 {
-            bail!("chunk_duration_ms must be greater than 0");
+            return Err(IngestError::InvalidConfig(
+                "chunk_duration_ms must be greater than 0".to_string(),
+            ));
         }
         let chunk_size = self.chunk_byte_size();
         if chunk_size == 0 {
-            bail!(
+            return Err(IngestError::InvalidConfig(format!(
                 "computed chunk_byte_size is 0 for sample_rate={}, channels={}, chunk_duration_ms={}",
-                self.config.sample_rate,
-                self.config.channels,
-                self.config.chunk_duration_ms
-            );
+                self.config.sample_rate, self.config.channels, self.config.chunk_duration_ms
+            )));
         }
         Ok(chunk_size)
     }

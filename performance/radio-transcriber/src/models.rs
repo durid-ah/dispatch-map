@@ -3,13 +3,69 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
+use reqwest::StatusCode;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::info;
 
 const HASH_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Error returned while verifying or downloading a model artifact.
+#[derive(Debug, thiserror::Error)]
+pub enum ModelError {
+    #[error("model path '{}' does not have a valid filename", path.display())]
+    InvalidFilename { path: PathBuf },
+    #[error(
+        "missing model file '{}' and AUTO_DOWNLOAD_MODELS is disabled \
+         (run './run-dev.sh transcriber:models', set AUTO_DOWNLOAD_MODELS=true, \
+         or set WHISPER_MODEL_PATH / VAD_MODEL_PATH)",
+        path.display()
+    )]
+    MissingAutoDownloadDisabled { path: PathBuf },
+    #[error(
+        "missing custom model file '{}' (set WHISPER_MODEL_PATH / VAD_MODEL_PATH to an \
+         existing file or run './run-dev.sh transcriber:models' for built-in weights)",
+        path.display()
+    )]
+    MissingCustomModel { path: PathBuf },
+    #[error("model path '{}' is not a regular file", path.display())]
+    NotRegularFile { path: PathBuf },
+    #[error("custom model file '{}' is empty", path.display())]
+    EmptyCustomModel { path: PathBuf },
+    #[error(
+        "corrupt model file '{}': expected SHA-256 {expected}, got {actual} \
+         (delete the file or run './run-dev.sh transcriber:models')",
+        path.display()
+    )]
+    CorruptModel {
+        path: PathBuf,
+        expected: String,
+        actual: String,
+    },
+    #[error(
+        "downloaded model checksum mismatch from '{url}': expected SHA-256 {expected}, got {actual}"
+    )]
+    DownloadChecksumMismatch {
+        url: String,
+        expected: String,
+        actual: String,
+    },
+    #[error("failed to download model from '{url}': HTTP {status}")]
+    HttpStatus { url: String, status: StatusCode },
+    #[error("failed to download model from '{url}': {source}")]
+    Http {
+        url: String,
+        #[source]
+        source: reqwest::Error,
+    },
+    #[error("{context}: {source}")]
+    Io {
+        context: String,
+        #[source]
+        source: std::io::Error,
+    },
+}
 
 /// Built-in model artifact metadata with pinned download URL and SHA-256 checksum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,7 +118,7 @@ pub fn lookup_known_model(filename: &str) -> Option<&'static KnownModel> {
 
 /// Ensure a model artifact exists at `path` and passes verification, optionally
 /// downloading missing built-in models when `auto_download` is `true`.
-pub async fn ensure_model_file(path: &Path, auto_download: bool) -> Result<()> {
+pub async fn ensure_model_file(path: &Path, auto_download: bool) -> Result<(), ModelError> {
     ensure_model_file_with(path, auto_download, |name| {
         lookup_known_model(name).map(ModelSource::from)
     })
@@ -70,38 +126,37 @@ pub async fn ensure_model_file(path: &Path, auto_download: bool) -> Result<()> {
 }
 
 /// Ensure a model artifact exists at `path`, resolving built-in sources via `lookup`.
-pub async fn ensure_model_file_with<F>(path: &Path, auto_download: bool, lookup: F) -> Result<()>
+pub async fn ensure_model_file_with<F>(
+    path: &Path,
+    auto_download: bool,
+    lookup: F,
+) -> Result<(), ModelError>
 where
     F: Fn(&str) -> Option<ModelSource>,
 {
-    let filename = path.file_name().and_then(|s| s.to_str()).with_context(|| {
-        format!(
-            "model path '{}' does not have a valid filename",
-            path.display()
-        )
-    })?;
+    let filename =
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| ModelError::InvalidFilename {
+                path: path.to_path_buf(),
+            })?;
 
     let known = lookup(filename);
     match tokio::fs::metadata(path).await {
         Ok(meta) => verify_existing_model(path, &meta, known.as_ref()).await,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => match (known, auto_download) {
             (Some(source), true) => download_and_verify(path, &source).await,
-            (Some(_), false) => {
-                bail!(
-                    "missing model file '{}' and AUTO_DOWNLOAD_MODELS is disabled (run './run-dev.sh transcriber:models', set AUTO_DOWNLOAD_MODELS=true, or set WHISPER_MODEL_PATH / VAD_MODEL_PATH)",
-                    path.display()
-                );
-            }
-            (None, _) => {
-                bail!(
-                    "missing custom model file '{}' (set WHISPER_MODEL_PATH / VAD_MODEL_PATH to an existing file or run './run-dev.sh transcriber:models' for built-in weights)",
-                    path.display()
-                );
-            }
+            (Some(_), false) => Err(ModelError::MissingAutoDownloadDisabled {
+                path: path.to_path_buf(),
+            }),
+            (None, _) => Err(ModelError::MissingCustomModel {
+                path: path.to_path_buf(),
+            }),
         },
-        Err(err) => {
-            Err(err).with_context(|| format!("model path '{}' is not accessible", path.display()))
-        }
+        Err(source) => Err(ModelError::Io {
+            context: format!("model path '{}' is not accessible", path.display()),
+            source,
+        }),
     }
 }
 
@@ -109,37 +164,43 @@ async fn verify_existing_model(
     path: &Path,
     meta: &std::fs::Metadata,
     known: Option<&ModelSource>,
-) -> Result<()> {
+) -> Result<(), ModelError> {
     if !meta.is_file() {
-        bail!("model path '{}' is not a regular file", path.display());
+        return Err(ModelError::NotRegularFile {
+            path: path.to_path_buf(),
+        });
     }
 
     match known {
         Some(source) => {
             let actual = sha256_file(path).await?;
             if !actual.eq_ignore_ascii_case(&source.sha256) {
-                bail!(
-                    "corrupt model file '{}': expected SHA-256 {}, got {} (delete the file or run './run-dev.sh transcriber:models')",
-                    path.display(),
-                    source.sha256,
-                    actual
-                );
+                return Err(ModelError::CorruptModel {
+                    path: path.to_path_buf(),
+                    expected: source.sha256.clone(),
+                    actual,
+                });
             }
         }
         None => {
             if meta.len() == 0 {
-                bail!("custom model file '{}' is empty", path.display());
+                return Err(ModelError::EmptyCustomModel {
+                    path: path.to_path_buf(),
+                });
             }
         }
     }
     Ok(())
 }
 
-async fn download_and_verify(path: &Path, source: &ModelSource) -> Result<()> {
+async fn download_and_verify(path: &Path, source: &ModelSource) -> Result<(), ModelError> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         tokio::fs::create_dir_all(parent)
             .await
-            .with_context(|| format!("failed to create model directory '{}'", parent.display()))?;
+            .map_err(|source| ModelError::Io {
+                context: format!("failed to create model directory '{}'", parent.display()),
+                source,
+            })?;
     }
 
     let part_path = part_file_path(path);
@@ -154,12 +215,13 @@ async fn download_and_verify(path: &Path, source: &ModelSource) -> Result<()> {
         Ok(bytes_written) => {
             if let Err(err) = tokio::fs::rename(&part_path, path).await {
                 let _ = tokio::fs::remove_file(&part_path).await;
-                return Err(err).with_context(|| {
-                    format!(
+                return Err(ModelError::Io {
+                    context: format!(
                         "failed to rename downloaded model '{}' to '{}'",
                         part_path.display(),
                         path.display()
-                    )
+                    ),
+                    source: err,
                 });
             }
             info!(
@@ -181,56 +243,73 @@ async fn stream_download_to_part(
     url: &str,
     expected_sha256: &str,
     part_path: &Path,
-) -> Result<u64> {
+) -> Result<u64, ModelError> {
     let client = reqwest::Client::new();
     let response = client
         .get(url)
         .send()
         .await
-        .with_context(|| format!("failed to request model from '{url}'"))?;
+        .map_err(|source| ModelError::Http {
+            url: url.to_string(),
+            source,
+        })?;
 
     let status = response.status();
     if !status.is_success() {
-        bail!("failed to download model from '{url}': HTTP {status}");
+        return Err(ModelError::HttpStatus {
+            url: url.to_string(),
+            status,
+        });
     }
 
-    let mut file = tokio::fs::File::create(part_path).await.with_context(|| {
-        format!(
-            "failed to create partial model file '{}'",
-            part_path.display()
-        )
-    })?;
+    let mut file = tokio::fs::File::create(part_path)
+        .await
+        .map_err(|source| ModelError::Io {
+            context: format!(
+                "failed to create partial model file '{}'",
+                part_path.display()
+            ),
+            source,
+        })?;
 
     let mut hasher = Sha256::new();
     let mut stream = response.bytes_stream();
     let mut total_bytes: u64 = 0;
 
     while let Some(chunk_res) = stream.next().await {
-        let chunk =
-            chunk_res.with_context(|| format!("error streaming model body from '{url}'"))?;
-        file.write_all(&chunk).await.with_context(|| {
-            format!(
-                "failed writing partial model file '{}'",
-                part_path.display()
-            )
+        let chunk = chunk_res.map_err(|source| ModelError::Http {
+            url: url.to_string(),
+            source,
         })?;
+        file.write_all(&chunk)
+            .await
+            .map_err(|source| ModelError::Io {
+                context: format!(
+                    "failed writing partial model file '{}'",
+                    part_path.display()
+                ),
+                source,
+            })?;
         hasher.update(&chunk);
         total_bytes += chunk.len() as u64;
     }
 
-    file.flush().await.with_context(|| {
-        format!(
+    file.flush().await.map_err(|source| ModelError::Io {
+        context: format!(
             "failed flushing partial model file '{}'",
             part_path.display()
-        )
+        ),
+        source,
     })?;
     drop(file);
 
     let actual_sha256 = encode_lower_hex(&hasher.finalize());
     if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
-        bail!(
-            "downloaded model checksum mismatch from '{url}': expected SHA-256 {expected_sha256}, got {actual_sha256}"
-        );
+        return Err(ModelError::DownloadChecksumMismatch {
+            url: url.to_string(),
+            expected: expected_sha256.to_string(),
+            actual: actual_sha256,
+        });
     }
 
     Ok(total_bytes)
@@ -242,17 +321,20 @@ fn part_file_path(target: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-async fn sha256_file(path: &Path) -> Result<String> {
+async fn sha256_file(path: &Path) -> Result<String, ModelError> {
     let mut file = tokio::fs::File::open(path)
         .await
-        .with_context(|| format!("failed to open model file '{}' for hashing", path.display()))?;
+        .map_err(|source| ModelError::Io {
+            context: format!("failed to open model file '{}' for hashing", path.display()),
+            source,
+        })?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; HASH_CHUNK_BYTES];
     loop {
-        let n = file
-            .read(&mut buf)
-            .await
-            .with_context(|| format!("failed to read model file '{}'", path.display()))?;
+        let n = file.read(&mut buf).await.map_err(|source| ModelError::Io {
+            context: format!("failed to read model file '{}'", path.display()),
+            source,
+        })?;
         if n == 0 {
             break;
         }

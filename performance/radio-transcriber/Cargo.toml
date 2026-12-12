@@ -10,10 +10,14 @@ default = []
 # GPU-accelerated Whisper inference (off by default; CPU build is portable).
 metal = ["whisper-rs/metal"]
 cuda = ["whisper-rs/cuda"]
+# Exposes deterministic test doubles (e.g. `transcriber::mock::MockTranscriber`).
+test-util = []
 
 [dependencies]
 anyhow = "1.0"
 futures-util = "0.3"
+thiserror = "2.0"
+tokio-util = { version = "0.7", default-features = false }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = [
     "std",
     "ndarray",
