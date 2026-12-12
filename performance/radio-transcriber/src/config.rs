@@ -22,6 +22,10 @@ pub const DEFAULT_WHISPER_MODEL_FILE: &str = "ggml-base.en-q5_1.bin";
 /// Upper bound for the default `WHISPER_THREADS` value.
 pub const MAX_DEFAULT_WHISPER_THREADS: u32 = 4;
 pub const DEFAULT_VAD_THRESHOLD: f32 = 0.5;
+pub const DEFAULT_VAD_PRE_ROLL_MS: u32 = 300;
+pub const MAX_VAD_PRE_ROLL_MS: u32 = 2_000;
+pub const DEFAULT_VAD_MIN_SPEECH_MS: u32 = 250;
+pub const DEFAULT_VAD_SILENCE_MS: u32 = 500;
 
 /// Source from which audio is ingested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +76,12 @@ pub struct Config {
     pub whisper_initial_prompt: Option<String>,
     /// Speech probability threshold in `(0.0, 1.0]`.
     pub vad_threshold: f32,
+    /// Audio retained before speech onset, in `0..=2000` ms.
+    pub vad_pre_roll_ms: u32,
+    /// Minimum speech duration for a segment to be emitted (`> 0`).
+    pub vad_min_speech_ms: u32,
+    /// Trailing silence that closes a segment (`> 0`).
+    pub vad_silence_ms: u32,
 }
 
 impl Config {
@@ -144,6 +154,23 @@ impl Config {
             None => DEFAULT_VAD_THRESHOLD,
         };
 
+        let vad_pre_roll_ms = match get("VAD_PRE_ROLL_MS") {
+            Some(raw) => {
+                parse_u32_at_most(&raw, MAX_VAD_PRE_ROLL_MS).context("invalid VAD_PRE_ROLL_MS")?
+            }
+            None => DEFAULT_VAD_PRE_ROLL_MS,
+        };
+
+        let vad_min_speech_ms = match get("VAD_MIN_SPEECH_MS") {
+            Some(raw) => parse_positive_u32(&raw).context("invalid VAD_MIN_SPEECH_MS")?,
+            None => DEFAULT_VAD_MIN_SPEECH_MS,
+        };
+
+        let vad_silence_ms = match get("VAD_SILENCE_MS") {
+            Some(raw) => parse_positive_u32(&raw).context("invalid VAD_SILENCE_MS")?,
+            None => DEFAULT_VAD_SILENCE_MS,
+        };
+
         Ok(Config {
             ingest_mode,
             audio_file_path,
@@ -158,6 +185,9 @@ impl Config {
             whisper_threads,
             whisper_initial_prompt,
             vad_threshold,
+            vad_pre_roll_ms,
+            vad_min_speech_ms,
+            vad_silence_ms,
         })
     }
 }
@@ -184,6 +214,17 @@ fn parse_vad_threshold(raw: &str) -> Result<f32> {
         .with_context(|| format!("expected a number, got '{raw}'"))?;
     if !(parsed > 0.0 && parsed <= 1.0) {
         bail!("expected a value in (0.0, 1.0], got {parsed}");
+    }
+    Ok(parsed)
+}
+
+fn parse_u32_at_most(raw: &str, max: u32) -> Result<u32> {
+    let parsed = raw
+        .trim()
+        .parse::<u32>()
+        .with_context(|| format!("expected a non-negative integer, got '{raw}'"))?;
+    if parsed > max {
+        bail!("expected a value in 0..={max}, got {parsed}");
     }
     Ok(parsed)
 }
@@ -372,6 +413,45 @@ mod tests {
         for bad in ["0", "0.0", "-0.2", "1.01", "NaN", "high"] {
             let err = Config::from_env(env(&[("VAD_THRESHOLD", bad)])).unwrap_err();
             assert!(format!("{err:#}").contains("VAD_THRESHOLD"), "input {bad}");
+        }
+    }
+
+    #[test]
+    fn vad_timing_defaults() {
+        let cfg = Config::from_env(env(&[])).unwrap();
+        assert_eq!(cfg.vad_pre_roll_ms, 300);
+        assert_eq!(cfg.vad_min_speech_ms, 250);
+        assert_eq!(cfg.vad_silence_ms, 500);
+    }
+
+    #[test]
+    fn vad_timing_overrides_are_applied() {
+        let cfg = Config::from_env(env(&[
+            ("VAD_PRE_ROLL_MS", "0"),
+            ("VAD_MIN_SPEECH_MS", "100"),
+            ("VAD_SILENCE_MS", "800"),
+        ]))
+        .unwrap();
+        assert_eq!(cfg.vad_pre_roll_ms, 0);
+        assert_eq!(cfg.vad_min_speech_ms, 100);
+        assert_eq!(cfg.vad_silence_ms, 800);
+
+        let cfg = Config::from_env(env(&[("VAD_PRE_ROLL_MS", "2000")])).unwrap();
+        assert_eq!(cfg.vad_pre_roll_ms, 2_000);
+    }
+
+    #[test]
+    fn rejects_invalid_vad_timing() {
+        for (key, bad) in [
+            ("VAD_PRE_ROLL_MS", "2001"),
+            ("VAD_PRE_ROLL_MS", "-1"),
+            ("VAD_MIN_SPEECH_MS", "0"),
+            ("VAD_MIN_SPEECH_MS", "short"),
+            ("VAD_SILENCE_MS", "0"),
+            ("VAD_SILENCE_MS", "-500"),
+        ] {
+            let err = Config::from_env(env(&[(key, bad)])).unwrap_err();
+            assert!(format!("{err:#}").contains(key), "{key}={bad}");
         }
     }
 
