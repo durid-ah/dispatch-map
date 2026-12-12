@@ -109,7 +109,7 @@ services:
     restart: unless-stopped
 
   # ----------------------------------------------------------------------------
-  # Radio Transcriber (Rust local-file audio ingestion)
+  # Radio Transcriber (Rust local-file audio ingestion, Silero VAD & Whisper STT)
   # ----------------------------------------------------------------------------
   radio-transcriber:
     build:
@@ -121,9 +121,21 @@ services:
       SIMULATE_REALTIME: ${SIMULATE_REALTIME:-true}
       SAMPLE_RATE: ${SAMPLE_RATE:-16000}
       CHUNK_DURATION_MS: ${CHUNK_DURATION_MS:-100}
+      MODELS_DIR: ${MODELS_DIR:-models}
+      AUTO_DOWNLOAD_MODELS: ${AUTO_DOWNLOAD_MODELS:-true}
+      VAD_MODEL_PATH: ${VAD_MODEL_PATH:-}
+      WHISPER_MODEL_PATH: ${WHISPER_MODEL_PATH:-}
+      WHISPER_THREADS: ${WHISPER_THREADS:-}
+      WHISPER_INITIAL_PROMPT: ${WHISPER_INITIAL_PROMPT:-}
+      VAD_THRESHOLD: ${VAD_THRESHOLD:-0.5}
+      VAD_PRE_ROLL_MS: ${VAD_PRE_ROLL_MS:-300}
+      VAD_MIN_SPEECH_MS: ${VAD_MIN_SPEECH_MS:-250}
+      VAD_SILENCE_MS: ${VAD_SILENCE_MS:-500}
+      VAD_MAX_SPEECH_MS: ${VAD_MAX_SPEECH_MS:-28000}
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - ./performance/radio-transcriber/samples:/app/samples:ro
+      - ./performance/radio-transcriber/models:/app/models
     restart: "no"
 
 volumes:
