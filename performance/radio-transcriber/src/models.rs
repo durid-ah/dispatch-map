@@ -1,11 +1,13 @@
 //! Model provisioning (Silero VAD and Whisper weights).
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tracing::info;
 
 const HASH_CHUNK_BYTES: usize = 64 * 1024;
 
@@ -68,7 +70,7 @@ pub async fn ensure_model_file(path: &Path, auto_download: bool) -> Result<()> {
 }
 
 /// Ensure a model artifact exists at `path`, resolving built-in sources via `lookup`.
-pub async fn ensure_model_file_with<F>(path: &Path, _auto_download: bool, lookup: F) -> Result<()>
+pub async fn ensure_model_file_with<F>(path: &Path, auto_download: bool, lookup: F) -> Result<()>
 where
     F: Fn(&str) -> Option<ModelSource>,
 {
@@ -80,9 +82,34 @@ where
     })?;
 
     let known = lookup(filename);
-    let meta = tokio::fs::metadata(path)
-        .await
-        .with_context(|| format!("model path '{}' is not accessible", path.display()))?;
+    match tokio::fs::metadata(path).await {
+        Ok(meta) => verify_existing_model(path, &meta, known.as_ref()).await,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => match (known, auto_download) {
+            (Some(source), true) => download_and_verify(path, &source).await,
+            (Some(_), false) => {
+                bail!(
+                    "missing model file '{}' and AUTO_DOWNLOAD_MODELS is disabled (run './run-dev.sh transcriber:models', set AUTO_DOWNLOAD_MODELS=true, or set WHISPER_MODEL_PATH / VAD_MODEL_PATH)",
+                    path.display()
+                );
+            }
+            (None, _) => {
+                bail!(
+                    "missing custom model file '{}' (set WHISPER_MODEL_PATH / VAD_MODEL_PATH to an existing file or run './run-dev.sh transcriber:models' for built-in weights)",
+                    path.display()
+                );
+            }
+        },
+        Err(err) => {
+            Err(err).with_context(|| format!("model path '{}' is not accessible", path.display()))
+        }
+    }
+}
+
+async fn verify_existing_model(
+    path: &Path,
+    meta: &std::fs::Metadata,
+    known: Option<&ModelSource>,
+) -> Result<()> {
     if !meta.is_file() {
         bail!("model path '{}' is not a regular file", path.display());
     }
@@ -106,6 +133,113 @@ where
         }
     }
     Ok(())
+}
+
+async fn download_and_verify(path: &Path, source: &ModelSource) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .with_context(|| format!("failed to create model directory '{}'", parent.display()))?;
+    }
+
+    let part_path = part_file_path(path);
+    info!(
+        path = %path.display(),
+        url = %source.url,
+        "downloading model artifact"
+    );
+
+    let result = stream_download_to_part(&source.url, &source.sha256, &part_path).await;
+    match result {
+        Ok(bytes_written) => {
+            if let Err(err) = tokio::fs::rename(&part_path, path).await {
+                let _ = tokio::fs::remove_file(&part_path).await;
+                return Err(err).with_context(|| {
+                    format!(
+                        "failed to rename downloaded model '{}' to '{}'",
+                        part_path.display(),
+                        path.display()
+                    )
+                });
+            }
+            info!(
+                path = %path.display(),
+                bytes = bytes_written,
+                sha256 = %source.sha256,
+                "model artifact downloaded and verified"
+            );
+            Ok(())
+        }
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            Err(err)
+        }
+    }
+}
+
+async fn stream_download_to_part(
+    url: &str,
+    expected_sha256: &str,
+    part_path: &Path,
+) -> Result<u64> {
+    let client = reqwest::Client::new();
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .with_context(|| format!("failed to request model from '{url}'"))?;
+
+    let status = response.status();
+    if !status.is_success() {
+        bail!("failed to download model from '{url}': HTTP {status}");
+    }
+
+    let mut file = tokio::fs::File::create(part_path).await.with_context(|| {
+        format!(
+            "failed to create partial model file '{}'",
+            part_path.display()
+        )
+    })?;
+
+    let mut hasher = Sha256::new();
+    let mut stream = response.bytes_stream();
+    let mut total_bytes: u64 = 0;
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk =
+            chunk_res.with_context(|| format!("error streaming model body from '{url}'"))?;
+        file.write_all(&chunk).await.with_context(|| {
+            format!(
+                "failed writing partial model file '{}'",
+                part_path.display()
+            )
+        })?;
+        hasher.update(&chunk);
+        total_bytes += chunk.len() as u64;
+    }
+
+    file.flush().await.with_context(|| {
+        format!(
+            "failed flushing partial model file '{}'",
+            part_path.display()
+        )
+    })?;
+    drop(file);
+
+    let actual_sha256 = encode_lower_hex(&hasher.finalize());
+    if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
+        bail!(
+            "downloaded model checksum mismatch from '{url}': expected SHA-256 {expected_sha256}, got {actual_sha256}"
+        );
+    }
+
+    Ok(total_bytes)
+}
+
+fn part_file_path(target: &Path) -> PathBuf {
+    let mut os = target.as_os_str().to_os_string();
+    os.push(format!(".part.{}", std::process::id()));
+    PathBuf::from(os)
 }
 
 async fn sha256_file(path: &Path) -> Result<String> {
@@ -289,6 +423,184 @@ mod tests {
         assert!(
             format!("{err:#}").contains("regular file"),
             "unexpected error: {err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_known_model_with_auto_download_disabled_fails_fast() {
+        let dir = TestDir::new("missing-no-download");
+        let path = dir.path().join("nested").join("silero_vad.onnx");
+
+        let err = ensure_model_file_with(&path, false, |name| {
+            (name == "silero_vad.onnx").then(|| ModelSource {
+                url: "http://127.0.0.1:0/unused".to_string(),
+                sha256: ABC_SHA256.to_string(),
+            })
+        })
+        .await
+        .unwrap_err();
+
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("./run-dev.sh transcriber:models"),
+            "unexpected error: {msg}"
+        );
+        assert!(
+            msg.contains("AUTO_DOWNLOAD_MODELS=true"),
+            "unexpected error: {msg}"
+        );
+        assert!(
+            msg.contains("WHISPER_MODEL_PATH"),
+            "unexpected error: {msg}"
+        );
+        assert!(!path.exists());
+        assert!(!dir.path().join("nested").exists());
+    }
+
+    #[tokio::test]
+    async fn missing_unknown_filename_fails_fast_even_when_auto_download_enabled() {
+        let dir = TestDir::new("missing-unknown");
+        let path = dir.path().join("custom-unlisted.bin");
+
+        for auto_download in [true, false] {
+            let err = ensure_model_file_with(&path, auto_download, |_| None)
+                .await
+                .unwrap_err();
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains("./run-dev.sh transcriber:models"),
+                "auto_download={auto_download}: {msg}"
+            );
+            assert!(
+                msg.contains("WHISPER_MODEL_PATH"),
+                "auto_download={auto_download}: {msg}"
+            );
+        }
+
+        let err = ensure_model_file_with(Path::new("/"), true, |_| None)
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("valid filename"));
+    }
+
+    async fn spawn_http_once(
+        status_line: &str,
+        body: Vec<u8>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let status_line = status_line.to_string();
+
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req_buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            loop {
+                let n = socket.read(&mut tmp).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&tmp[..n]);
+                if req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+
+            let headers = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+            socket.flush().await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+
+        (format!("http://{addr}/model.bin"), handle)
+    }
+
+    #[tokio::test]
+    async fn downloads_missing_known_model_atomically_and_verifies_sha256() {
+        let dir = TestDir::new("download-ok");
+        let target_dir = dir.path().join("nested").join("models");
+        let path = target_dir.join("silero_vad.onnx");
+        let (url, server) = spawn_http_once("200 OK", b"abc".to_vec()).await;
+
+        ensure_model_file_with(&path, true, |name| {
+            (name == "silero_vad.onnx").then(|| ModelSource {
+                url: url.clone(),
+                sha256: ABC_SHA256.to_string(),
+            })
+        })
+        .await
+        .unwrap();
+
+        server.await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"abc");
+        let entries: Vec<_> = std::fs::read_dir(&target_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["silero_vad.onnx".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn download_sha256_mismatch_removes_part_file_and_does_not_create_target() {
+        let dir = TestDir::new("download-mismatch");
+        let path = dir.path().join("silero_vad.onnx");
+        let (url, server) = spawn_http_once("200 OK", b"wrong-payload".to_vec()).await;
+
+        let err = ensure_model_file_with(&path, true, |name| {
+            (name == "silero_vad.onnx").then(|| ModelSource {
+                url: url.clone(),
+                sha256: ABC_SHA256.to_string(),
+            })
+        })
+        .await
+        .unwrap_err();
+
+        server.await.unwrap();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("checksum mismatch"), "unexpected error: {msg}");
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn download_http_error_status_removes_part_file_and_fails() {
+        let dir = TestDir::new("download-http-error");
+        let path = dir.path().join("silero_vad.onnx");
+        let (url, server) = spawn_http_once("404 Not Found", b"not found".to_vec()).await;
+
+        let err = ensure_model_file_with(&path, true, |name| {
+            (name == "silero_vad.onnx").then(|| ModelSource {
+                url: url.clone(),
+                sha256: ABC_SHA256.to_string(),
+            })
+        })
+        .await
+        .unwrap_err();
+
+        server.await.unwrap();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("404"), "unexpected error: {msg}");
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn ensure_model_file_uses_builtin_manifest_and_fails_fast_when_missing() {
+        let dir = TestDir::new("wrapper-smoke");
+        let path = dir.path().join("silero_vad.onnx");
+
+        let err = ensure_model_file(&path, false).await.unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("./run-dev.sh transcriber:models"),
+            "unexpected error: {msg}"
         );
     }
 }
