@@ -52,3 +52,8 @@ performance/target/
 performance/radio-transcriber/samples/*.mp3
 performance/radio-transcriber/samples/*.wav
 performance/radio-transcriber/samples/*.m4a
+
+# Radio transcriber model weights (keep .gitkeep and README.md tracked)
+performance/radio-transcriber/models/*
+!performance/radio-transcriber/models/.gitkeep
+!performance/radio-transcriber/models/README.md
