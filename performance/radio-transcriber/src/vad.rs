@@ -1,9 +1,13 @@
 //! Voice activity detection and push-to-talk segmentation.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
+use ort::environment::Environment;
+use ort::session::Session;
+use ort::value::Tensor;
 
 use crate::config::{
     Config, DEFAULT_VAD_MAX_SPEECH_MS, DEFAULT_VAD_MIN_SPEECH_MS, DEFAULT_VAD_PRE_ROLL_MS,
@@ -19,6 +23,112 @@ pub const VAD_SAMPLE_RATE: u32 = REQUIRED_SAMPLE_RATE;
 pub const VAD_FRAME_SAMPLES: usize = 512;
 /// Context prefix length prepended by Silero VAD v5 at 16 kHz (`4 ms`).
 pub const SILERO_CONTEXT_SAMPLES: usize = 64;
+const SILERO_STATE_LEN: usize = 2 * 128;
+
+static ORT_ENV: OnceLock<std::result::Result<Environment, String>> = OnceLock::new();
+
+fn ort_environment() -> Result<Environment> {
+    match ORT_ENV.get_or_init(|| {
+        ort::init()
+            .with_name("radio-transcriber")
+            .build()
+            .map_err(|err| err.to_string())
+    }) {
+        Ok(env) => Ok(env.clone()),
+        Err(msg) => bail!("failed to initialize ONNX Runtime environment: {msg}"),
+    }
+}
+
+/// In-process Silero VAD v5 neural speech scorer backed by `ort::session::Session`.
+pub struct SileroVadScorer {
+    session: Session,
+    state: Vec<f32>,
+    context: [f32; SILERO_CONTEXT_SAMPLES],
+}
+
+impl SileroVadScorer {
+    /// Load a Silero VAD v5 ONNX model from `model_path` with `intra_threads = 1`.
+    pub fn new(model_path: &Path) -> Result<Self> {
+        let env = ort_environment()?;
+        let session = Session::builder(&env)
+            .context("failed to create ONNX Runtime session builder")?
+            .with_intra_threads(1)
+            .map_err(|err| anyhow::anyhow!("failed to set ONNX Runtime intra_threads=1: {err}"))?
+            .commit_from_file(model_path)
+            .with_context(|| {
+                format!(
+                    "failed to load Silero VAD ONNX model from '{}'",
+                    model_path.display()
+                )
+            })?;
+
+        Ok(Self {
+            session,
+            state: vec![0.0_f32; SILERO_STATE_LEN],
+            context: [0.0_f32; SILERO_CONTEXT_SAMPLES],
+        })
+    }
+}
+
+impl FrameSpeechScorer for SileroVadScorer {
+    fn score_frame(&mut self, frame_512: &[f32; 512]) -> Result<f32> {
+        let mut input_samples = Vec::with_capacity(SILERO_CONTEXT_SAMPLES + VAD_FRAME_SAMPLES);
+        input_samples.extend_from_slice(&self.context);
+        input_samples.extend_from_slice(frame_512);
+
+        let input_tensor = Tensor::from_array((
+            [1usize, SILERO_CONTEXT_SAMPLES + VAD_FRAME_SAMPLES],
+            input_samples,
+        ))
+        .context("failed to build Silero VAD input tensor")?;
+        let state_tensor = Tensor::from_array(([2usize, 1, 128], self.state.clone()))
+            .context("failed to build Silero VAD state tensor")?;
+        let sr_tensor = Tensor::from_array(((), vec![VAD_SAMPLE_RATE as i64]))
+            .context("failed to build Silero VAD sample rate tensor")?;
+
+        let outputs = self
+            .session
+            .run(ort::inputs! {
+                "input" => input_tensor,
+                "state" => state_tensor,
+                "sr" => sr_tensor,
+            })
+            .context("Silero VAD ONNX inference failed")?;
+
+        let output_value = outputs
+            .get("output")
+            .context("Silero VAD ONNX output missing 'output' tensor")?;
+        let (_, output_data) = output_value
+            .try_extract_tensor::<f32>()
+            .context("failed to extract Silero VAD 'output' tensor")?;
+        let prob = *output_data
+            .first()
+            .context("Silero VAD 'output' tensor was empty")?;
+
+        let next_state_value = outputs
+            .get("stateN")
+            .context("Silero VAD ONNX output missing 'stateN' tensor")?;
+        let (_, next_state_data) = next_state_value
+            .try_extract_tensor::<f32>()
+            .context("failed to extract Silero VAD 'stateN' tensor")?;
+        if next_state_data.len() != SILERO_STATE_LEN {
+            bail!(
+                "unexpected Silero VAD stateN length {}: expected {SILERO_STATE_LEN}",
+                next_state_data.len()
+            );
+        }
+        self.state.copy_from_slice(next_state_data);
+        self.context
+            .copy_from_slice(&frame_512[VAD_FRAME_SAMPLES - SILERO_CONTEXT_SAMPLES..]);
+
+        Ok(prob)
+    }
+
+    fn reset(&mut self) {
+        self.state.fill(0.0);
+        self.context.fill(0.0);
+    }
+}
 
 /// Configuration for [`VadSegmenter`].
 #[derive(Debug, Clone, PartialEq)]
@@ -706,5 +816,43 @@ mod tests {
         assert_eq!(emitted[1].feed_id, "dispatch-feed");
         assert_eq!(emitted[1].start_ms, 660);
         assert_eq!(emitted[1].end_ms, 1_280);
+    }
+
+    #[test]
+    fn silero_vad_scorer_errors_on_missing_model_file() {
+        let missing = std::env::temp_dir().join("radio-transcriber-definitely-missing-vad.onnx");
+        let _ = std::fs::remove_file(&missing);
+        assert!(SileroVadScorer::new(&missing).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires models/silero_vad.onnx fetched via ./run-dev.sh transcriber:models"]
+    fn silero_vad_scorer_scores_real_onnx_model_and_resets_state() {
+        let model_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("models/silero_vad.onnx");
+        let mut scorer = SileroVadScorer::new(&model_path).unwrap();
+
+        let silence = [0.0_f32; VAD_FRAME_SAMPLES];
+        let p_silence = scorer.score_frame(&silence).unwrap();
+        assert!(
+            (0.0..0.5).contains(&p_silence),
+            "expected low speech probability on silence, got {p_silence}"
+        );
+
+        let mut tone = [0.0_f32; VAD_FRAME_SAMPLES];
+        for (i, s) in tone.iter_mut().enumerate() {
+            *s = 0.5 * (2.0 * std::f32::consts::PI * 300.0 * (i as f32 / 16_000.0)).sin();
+        }
+        let p_tone_1 = scorer.score_frame(&tone).unwrap();
+        assert!(
+            (0.0..=1.0).contains(&p_tone_1),
+            "probability out of range: {p_tone_1}"
+        );
+
+        scorer.reset();
+        let p_silence_after_reset = scorer.score_frame(&silence).unwrap();
+        let p_tone_after_reset = scorer.score_frame(&tone).unwrap();
+        assert_eq!(p_silence_after_reset.to_bits(), p_silence.to_bits());
+        assert_eq!(p_tone_after_reset.to_bits(), p_tone_1.to_bits());
     }
 }
