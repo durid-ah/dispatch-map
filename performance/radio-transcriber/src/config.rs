@@ -19,6 +19,8 @@ pub const DEFAULT_MODELS_DIR: &str = "models";
 pub const DEFAULT_AUTO_DOWNLOAD_MODELS: bool = true;
 pub const DEFAULT_VAD_MODEL_FILE: &str = "silero_vad.onnx";
 pub const DEFAULT_WHISPER_MODEL_FILE: &str = "ggml-base.en-q5_1.bin";
+/// Upper bound for the default `WHISPER_THREADS` value.
+pub const MAX_DEFAULT_WHISPER_THREADS: u32 = 4;
 
 /// Source from which audio is ingested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +65,10 @@ pub struct Config {
     pub vad_model_path: PathBuf,
     /// Whisper GGML model (defaults to `<MODELS_DIR>/ggml-base.en-q5_1.bin`).
     pub whisper_model_path: PathBuf,
+    /// Whisper inference threads (defaults to `min(available_parallelism, 4)`).
+    pub whisper_threads: u32,
+    /// Optional decoder prompt to bias vocabulary (unit names, codes, streets).
+    pub whisper_initial_prompt: Option<String>,
 }
 
 impl Config {
@@ -123,6 +129,13 @@ impl Config {
             .map(PathBuf::from)
             .unwrap_or_else(|| models_dir.join(DEFAULT_WHISPER_MODEL_FILE));
 
+        let whisper_threads = match get("WHISPER_THREADS") {
+            Some(raw) => parse_positive_u32(&raw).context("invalid WHISPER_THREADS")?,
+            None => default_whisper_threads(),
+        };
+
+        let whisper_initial_prompt = get("WHISPER_INITIAL_PROMPT");
+
         Ok(Config {
             ingest_mode,
             audio_file_path,
@@ -134,8 +147,17 @@ impl Config {
             auto_download_models,
             vad_model_path,
             whisper_model_path,
+            whisper_threads,
+            whisper_initial_prompt,
         })
     }
+}
+
+fn default_whisper_threads() -> u32 {
+    std::thread::available_parallelism()
+        .map(|n| u32::try_from(n.get()).unwrap_or(u32::MAX))
+        .unwrap_or(1)
+        .min(MAX_DEFAULT_WHISPER_THREADS)
 }
 
 fn parse_bool(raw: &str) -> Result<bool> {
@@ -272,6 +294,45 @@ mod tests {
     fn rejects_invalid_auto_download_models() {
         let err = Config::from_env(env(&[("AUTO_DOWNLOAD_MODELS", "sometimes")])).unwrap_err();
         assert!(format!("{err:#}").contains("AUTO_DOWNLOAD_MODELS"));
+    }
+
+    #[test]
+    fn whisper_defaults() {
+        let cfg = Config::from_env(env(&[])).unwrap();
+        assert!(
+            (1..=4).contains(&cfg.whisper_threads),
+            "default WHISPER_THREADS should be capped to 1..=4, got {}",
+            cfg.whisper_threads
+        );
+        assert_eq!(cfg.whisper_initial_prompt, None);
+    }
+
+    #[test]
+    fn whisper_overrides_are_applied() {
+        let cfg = Config::from_env(env(&[
+            ("WHISPER_THREADS", "8"),
+            (
+                "WHISPER_INITIAL_PROMPT",
+                "Engine 5, Medic 12, respond code 3.",
+            ),
+        ]))
+        .unwrap();
+        assert_eq!(cfg.whisper_threads, 8);
+        assert_eq!(
+            cfg.whisper_initial_prompt.as_deref(),
+            Some("Engine 5, Medic 12, respond code 3.")
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_whisper_threads() {
+        for bad in ["0", "-2", "many"] {
+            let err = Config::from_env(env(&[("WHISPER_THREADS", bad)])).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("WHISPER_THREADS"),
+                "input {bad}"
+            );
+        }
     }
 
     #[test]
