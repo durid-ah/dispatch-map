@@ -5,9 +5,6 @@
 //! the local audio file ingestion pipeline streaming PCM chunks over an MPSC
 //! channel to an asynchronous consumer worker.
 
-mod config;
-mod file_ingest;
-
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -16,8 +13,8 @@ use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
-use crate::config::Config;
-use crate::file_ingest::{AudioChunk, FileAudioIngester, FileIngestConfig};
+use radio_transcriber::config::Config;
+use radio_transcriber::file_ingest::{AudioChunk, FileAudioIngester, FileIngestConfig};
 
 const CHANNEL_CAPACITY: usize = 32;
 
