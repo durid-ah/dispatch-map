@@ -19,11 +19,12 @@ show_help() {
 Usage: ./run-dev.sh <command> [args...]
 
 Development Commands:
-  api           Run FastAPI in dev mode (packages/api)
-  web           Run the Vite frontend (packages/web)
-  consumer      Run the dispatch consumer (packages/dispatch-consumer)
-  transcriber   Run the Rust radio transcriber (performance/radio-transcriber)
-  docker        Run all services in Docker Compose (dev mode)
+  api                  Run FastAPI in dev mode (packages/api)
+  web                  Run the Vite frontend (packages/web)
+  consumer             Run the dispatch consumer (packages/dispatch-consumer)
+  transcriber          Run the Rust radio transcriber (performance/radio-transcriber)
+  transcriber:models   Fetch and SHA-256-verify radio transcriber model weights
+  docker               Run all services in Docker Compose (dev mode)
 
 Spec-Driven Development (SDD) Commands:
   spec:check    Validate living spec structure, catalog sync, and source paths
@@ -36,6 +37,7 @@ Help:
 
 Examples:
   ./run-dev.sh api
+  ./run-dev.sh transcriber:models
   ./run-dev.sh spec:check
   ./run-dev.sh spec:types
   ./run-dev.sh spec:verify
@@ -69,6 +71,10 @@ case "$TARGET" in
     log_info "Starting radio-transcriber (Rust)..."
     cd performance/radio-transcriber
     exec cargo run -- "$@"
+    ;;
+
+  transcriber:models)
+    exec "$REPO_ROOT/scripts/fetch_transcriber_models.sh" "$@"
     ;;
 
   docker|compose)
