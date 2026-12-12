@@ -320,82 +320,10 @@ mod tests {
 
     use super::*;
     use crate::file_ingest::FileIngestConfig;
+    use crate::test_support::{write_synthetic_wav, ScriptedScorer, TestDir};
     use crate::transcriber::mock::{MockResponse, MockTranscriber};
-    use crate::types::{ScoreError, TranscriptOutput};
+    use crate::types::TranscriptOutput;
     use crate::vad::VadConfig;
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "radio-transcriber-pipeline-test-{}-{}",
-            name,
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    struct ConstantScorer {
-        prob: f32,
-    }
-
-    impl FrameSpeechScorer for ConstantScorer {
-        fn score_frame(&mut self, _frame_512: &[f32; 512]) -> Result<f32, ScoreError> {
-            Ok(self.prob)
-        }
-
-        fn reset(&mut self) {}
-    }
-
-    struct PatternScorer {
-        pattern: Vec<f32>,
-        idx: usize,
-    }
-
-    impl FrameSpeechScorer for PatternScorer {
-        fn score_frame(&mut self, _frame_512: &[f32; 512]) -> Result<f32, ScoreError> {
-            let p = self.pattern.get(self.idx).copied().unwrap_or(0.0);
-            self.idx += 1;
-            Ok(p)
-        }
-
-        fn reset(&mut self) {}
-    }
-
-    fn write_synthetic_wav(dir: &Path, name: &str, duration_ms: u32) -> PathBuf {
-        let path = dir.join(name);
-        let sample_rate: u32 = 16_000;
-        let channels: u16 = 1;
-        let total_frames = (u64::from(sample_rate) * u64::from(duration_ms) / 1_000) as usize;
-        let bytes_per_sample: u16 = 2;
-        let block_align = channels * bytes_per_sample;
-        let byte_rate = sample_rate * u32::from(block_align);
-        let data_size = (total_frames * usize::from(block_align)) as u32;
-        let riff_chunk_size = 36 + data_size;
-
-        let mut bytes = Vec::with_capacity(44 + data_size as usize);
-        bytes.extend_from_slice(b"RIFF");
-        bytes.extend_from_slice(&riff_chunk_size.to_le_bytes());
-        bytes.extend_from_slice(b"WAVE");
-        bytes.extend_from_slice(b"fmt ");
-        bytes.extend_from_slice(&16u32.to_le_bytes());
-        bytes.extend_from_slice(&1u16.to_le_bytes());
-        bytes.extend_from_slice(&channels.to_le_bytes());
-        bytes.extend_from_slice(&sample_rate.to_le_bytes());
-        bytes.extend_from_slice(&byte_rate.to_le_bytes());
-        bytes.extend_from_slice(&block_align.to_le_bytes());
-        bytes.extend_from_slice(&(bytes_per_sample * 8).to_le_bytes());
-        bytes.extend_from_slice(b"data");
-        bytes.extend_from_slice(&data_size.to_le_bytes());
-
-        for frame in 0..total_frames {
-            let t = frame as f64 / f64::from(sample_rate);
-            let sample = ((2.0 * std::f64::consts::PI * 440.0 * t).sin() * 12_000.0) as i16;
-            bytes.extend_from_slice(&sample.to_le_bytes());
-        }
-        std::fs::write(&path, bytes).unwrap();
-        path
-    }
 
     fn fast_ingester(wav: PathBuf) -> FileAudioIngester {
         FileAudioIngester::new(FileIngestConfig {
@@ -417,11 +345,11 @@ mod tests {
 
     #[tokio::test]
     async fn pipeline_flushes_trailing_speech_at_eof_without_trailing_silence() {
-        let dir = temp_dir("eof-flush");
-        let wav = write_synthetic_wav(&dir, "trailing.wav", 600);
+        let dir = TestDir::new("eof-flush");
+        let wav = write_synthetic_wav(dir.path(), "trailing.wav", 16_000, 1, 600);
 
         let segmenter =
-            VadSegmenter::new(ConstantScorer { prob: 0.9 }, VadConfig::default()).unwrap();
+            VadSegmenter::new(ScriptedScorer::constant(0.9), VadConfig::default()).unwrap();
         let transcriber =
             Arc::new(MockTranscriber::new(Vec::new()).with_default_text("Engine 17 responding"));
 
@@ -442,18 +370,22 @@ mod tests {
         assert_eq!(stats.segments_filtered, 0);
         assert_eq!(stats.segments_failed, 0);
         assert_eq!(transcriber.recorded_segment_indices(), vec![0]);
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
     async fn pipeline_preserves_all_chunks_and_segments_under_backpressure() {
-        let dir = temp_dir("backpressure");
+        let dir = TestDir::new("backpressure");
         let pattern = speech_pattern(5);
-        let wav = write_synthetic_wav(&dir, "multi.wav", (pattern.len() as u32) * 32 + 64);
+        let wav = write_synthetic_wav(
+            dir.path(),
+            "multi.wav",
+            16_000,
+            1,
+            (pattern.len() as u32) * 32 + 64,
+        );
 
         let segmenter =
-            VadSegmenter::new(PatternScorer { pattern, idx: 0 }, VadConfig::default()).unwrap();
+            VadSegmenter::new(ScriptedScorer::from_probs(pattern), VadConfig::default()).unwrap();
         let transcriber = Arc::new(
             MockTranscriber::new(Vec::new())
                 .with_delay(Duration::from_millis(25))
@@ -474,18 +406,22 @@ mod tests {
         assert_eq!(stats.speech_segments, 5);
         assert_eq!(stats.transcripts_emitted, 5);
         assert_eq!(transcriber.recorded_segment_indices(), vec![0, 1, 2, 3, 4]);
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
     async fn pipeline_isolates_utterance_errors_and_counts_filtered_segments() {
-        let dir = temp_dir("error-isolation");
+        let dir = TestDir::new("error-isolation");
         let pattern = speech_pattern(3);
-        let wav = write_synthetic_wav(&dir, "three.wav", (pattern.len() as u32) * 32 + 64);
+        let wav = write_synthetic_wav(
+            dir.path(),
+            "three.wav",
+            16_000,
+            1,
+            (pattern.len() as u32) * 32 + 64,
+        );
 
         let segmenter =
-            VadSegmenter::new(PatternScorer { pattern, idx: 0 }, VadConfig::default()).unwrap();
+            VadSegmenter::new(ScriptedScorer::from_probs(pattern), VadConfig::default()).unwrap();
         let output = |text: &str, avg_prob, inference_ms| {
             MockResponse::Ok(TranscriptOutput {
                 text: text.to_string(),
@@ -517,14 +453,12 @@ mod tests {
         assert_eq!(stats.segments_failed, 1);
         assert_eq!(stats.segments_filtered, 1);
         assert_eq!(transcriber.recorded_segment_indices(), vec![0, 1, 2]);
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
     async fn pipeline_stops_promptly_on_shutdown_signal() {
-        let dir = temp_dir("shutdown");
-        let wav = write_synthetic_wav(&dir, "long.wav", 5_000);
+        let dir = TestDir::new("shutdown");
+        let wav = write_synthetic_wav(dir.path(), "long.wav", 16_000, 1, 5_000);
 
         let ingester = FileAudioIngester::new(FileIngestConfig {
             file_path: wav,
@@ -532,7 +466,7 @@ mod tests {
             ..FileIngestConfig::default()
         });
         let segmenter = VadSegmenter::new(
-            ConstantScorer { prob: 0.9 },
+            ScriptedScorer::constant(0.9),
             VadConfig {
                 max_speech_ms: 500,
                 ..VadConfig::default()
@@ -562,8 +496,6 @@ mod tests {
             elapsed < Duration::from_millis(1_500),
             "expected prompt shutdown < 1500ms, took {elapsed:?}"
         );
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
@@ -594,8 +526,8 @@ mod tests {
             .unwrap(),
         );
 
-        let dir = temp_dir("real-e2e");
-        let wav = write_synthetic_wav(&dir, "tone.wav", 1_000);
+        let dir = TestDir::new("real-e2e");
+        let wav = write_synthetic_wav(dir.path(), "tone.wav", 16_000, 1, 1_000);
 
         let stats = run_pipeline(
             fast_ingester(wav),
@@ -610,7 +542,5 @@ mod tests {
         assert!(stats.chunks_sent > 0);
         assert_eq!(stats.chunks_sent, stats.chunks_consumed);
         assert_eq!(stats.segments_failed, 0);
-
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
