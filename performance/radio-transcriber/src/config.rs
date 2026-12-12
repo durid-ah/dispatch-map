@@ -21,6 +21,7 @@ pub const DEFAULT_VAD_MODEL_FILE: &str = "silero_vad.onnx";
 pub const DEFAULT_WHISPER_MODEL_FILE: &str = "ggml-base.en-q5_1.bin";
 /// Upper bound for the default `WHISPER_THREADS` value.
 pub const MAX_DEFAULT_WHISPER_THREADS: u32 = 4;
+pub const DEFAULT_VAD_THRESHOLD: f32 = 0.5;
 
 /// Source from which audio is ingested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +50,7 @@ impl fmt::Display for IngestMode {
 }
 
 /// Runtime configuration resolved from environment variables.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub ingest_mode: IngestMode,
     pub audio_file_path: PathBuf,
@@ -69,6 +70,8 @@ pub struct Config {
     pub whisper_threads: u32,
     /// Optional decoder prompt to bias vocabulary (unit names, codes, streets).
     pub whisper_initial_prompt: Option<String>,
+    /// Speech probability threshold in `(0.0, 1.0]`.
+    pub vad_threshold: f32,
 }
 
 impl Config {
@@ -136,6 +139,11 @@ impl Config {
 
         let whisper_initial_prompt = get("WHISPER_INITIAL_PROMPT");
 
+        let vad_threshold = match get("VAD_THRESHOLD") {
+            Some(raw) => parse_vad_threshold(&raw).context("invalid VAD_THRESHOLD")?,
+            None => DEFAULT_VAD_THRESHOLD,
+        };
+
         Ok(Config {
             ingest_mode,
             audio_file_path,
@@ -149,6 +157,7 @@ impl Config {
             whisper_model_path,
             whisper_threads,
             whisper_initial_prompt,
+            vad_threshold,
         })
     }
 }
@@ -166,6 +175,17 @@ fn parse_bool(raw: &str) -> Result<bool> {
         "false" | "0" | "no" | "off" => Ok(false),
         other => bail!("expected a boolean (true/false/1/0/yes/no), got '{other}'"),
     }
+}
+
+fn parse_vad_threshold(raw: &str) -> Result<f32> {
+    let parsed = raw
+        .trim()
+        .parse::<f32>()
+        .with_context(|| format!("expected a number, got '{raw}'"))?;
+    if !(parsed > 0.0 && parsed <= 1.0) {
+        bail!("expected a value in (0.0, 1.0], got {parsed}");
+    }
+    Ok(parsed)
 }
 
 fn parse_positive_u32(raw: &str) -> Result<u32> {
@@ -332,6 +352,26 @@ mod tests {
                 format!("{err:#}").contains("WHISPER_THREADS"),
                 "input {bad}"
             );
+        }
+    }
+
+    #[test]
+    fn vad_threshold_defaults_to_half() {
+        let cfg = Config::from_env(env(&[])).unwrap();
+        assert_eq!(cfg.vad_threshold, 0.5);
+    }
+
+    #[test]
+    fn vad_threshold_accepts_upper_bound() {
+        let cfg = Config::from_env(env(&[("VAD_THRESHOLD", "1.0")])).unwrap();
+        assert_eq!(cfg.vad_threshold, 1.0);
+    }
+
+    #[test]
+    fn rejects_vad_threshold_outside_unit_interval() {
+        for bad in ["0", "0.0", "-0.2", "1.01", "NaN", "high"] {
+            let err = Config::from_env(env(&[("VAD_THRESHOLD", bad)])).unwrap_err();
+            assert!(format!("{err:#}").contains("VAD_THRESHOLD"), "input {bad}");
         }
     }
 
