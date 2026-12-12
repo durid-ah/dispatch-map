@@ -16,7 +16,10 @@ flowchart LR
     API -->|"GET /events, GET /events/{external_id}/responders"| Web["packages/web (React 19 + Leaflet)"]
     API -.->|"Production static SPA fallback"| Web
     Samples["Local audio samples (/app/samples)"] -->|"read-only mount"| Transcriber["performance/radio-transcriber (Rust)"]
-    Transcriber -->|"child process"| FFmpeg["FFmpeg"]
+    Models["Model weights (/app/models)"] <-->|"read-write mount + SHA-256"| Transcriber
+    Transcriber -->|"child process (16kHz PCM)"| FFmpeg["FFmpeg"]
+    Transcriber -->|"in-process ONNX (ort)"| Silero["Silero VAD v5"]
+    Transcriber -->|"in-process GGML (whisper-rs)"| Whisper["Whisper STT"]
 ```
 
 ### Workspace Packages
@@ -28,7 +31,7 @@ flowchart LR
 | `packages/dispatch-consumer` | Background worker that polls Richmond active calls, groups events/responders, geocodes locations, and persists updates | `httpx`, `beautifulsoup4`, SQLModel |
 | `packages/api` | REST API server and production single-port SPA static host | FastAPI, SQLModel, Uvicorn |
 | `packages/web` | Interactive emergency dispatch map and call/responder inspector | React 19, TypeScript, Vite, Tailwind CSS v4, Radix UI, TanStack Query, Leaflet |
-| `performance/` | Rust Cargo workspace (`resolver = "3"`) whose single member is `radio-transcriber`, a local-file audio ingestion service that runs with FFmpeg (see [radio-transcriber.md](features/radio-transcriber.md)) | Rust, Tokio, tracing, FFmpeg |
+| `performance/` | Rust Cargo workspace (`resolver = "3"`) containing `radio-transcriber`, a 3-stage FFmpeg PCM ingestion, Silero VAD v5 segmentation, and embedded Whisper STT service (see [radio-transcriber.md](features/radio-transcriber.md)) | Rust, Tokio, `ort`, `whisper-rs`, `reqwest`, FFmpeg |
 
 ---
 
