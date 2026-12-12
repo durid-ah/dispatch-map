@@ -388,7 +388,7 @@ mod tests {
             VadSegmenter::new(ScriptedScorer::from_probs(pattern), VadConfig::default()).unwrap();
         let transcriber = Arc::new(
             MockTranscriber::new(Vec::new())
-                .with_delay(Duration::from_millis(25))
+                .with_delay(Duration::from_millis(10))
                 .with_default_text("copy"),
         );
 
@@ -481,7 +481,7 @@ mod tests {
         let shutdown = CancellationToken::new();
         let trigger = shutdown.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
             trigger.cancel();
         });
 

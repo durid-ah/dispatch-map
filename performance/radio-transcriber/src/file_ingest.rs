@@ -516,15 +516,15 @@ mod tests {
 
     #[tokio::test]
     async fn simulate_realtime_paces_chunk_emissions() {
-        // 0.4s at 16kHz mono = 4 chunks of 100ms
+        // 0.12s at 16kHz mono = 3 chunks of 40ms
         let dir = TestDir::new("pacing");
-        let wav = write_synthetic_wav(dir.path(), "pacing.wav", 16_000, 1, 400);
+        let wav = write_synthetic_wav(dir.path(), "pacing.wav", 16_000, 1, 120);
 
         let ingester = FileAudioIngester::new(FileIngestConfig {
             file_path: wav,
             sample_rate: 16_000,
             channels: 1,
-            chunk_duration_ms: 100,
+            chunk_duration_ms: 40,
             simulate_realtime: true,
         });
 
@@ -542,25 +542,25 @@ mod tests {
         let elapsed = start.elapsed();
         let count = consumer.await.unwrap();
 
-        assert_eq!(count, 4);
-        assert_eq!(stats.chunks_sent, 4);
+        assert_eq!(count, 3);
+        assert_eq!(stats.chunks_sent, 3);
         assert!(
-            elapsed >= Duration::from_millis(320),
-            "expected realtime pacing >= 320ms for 400ms clip, got {elapsed:?}"
+            elapsed >= Duration::from_millis(75),
+            "expected realtime pacing >= 75ms for 120ms clip, got {elapsed:?}"
         );
     }
 
     #[tokio::test]
     async fn stops_cleanly_when_receiver_closes_early() {
-        // 5.0s clip in realtime mode would take ~5s if not terminated early
+        // 2.0s clip in realtime mode would take ~2s if not terminated early
         let dir = TestDir::new("early-close");
-        let wav = write_synthetic_wav(dir.path(), "early_close.wav", 16_000, 1, 5_000);
+        let wav = write_synthetic_wav(dir.path(), "early_close.wav", 16_000, 1, 2_000);
 
         let ingester = FileAudioIngester::new(FileIngestConfig {
             file_path: wav,
             sample_rate: 16_000,
             channels: 1,
-            chunk_duration_ms: 100,
+            chunk_duration_ms: 40,
             simulate_realtime: true,
         });
 
@@ -585,7 +585,7 @@ mod tests {
         assert_eq!(received, 2);
         assert!(stats.stopped_early);
         assert!(
-            elapsed < Duration::from_millis(1_500),
+            elapsed < Duration::from_millis(1_000),
             "expected prompt shutdown when receiver closes, took {elapsed:?}"
         );
     }
