@@ -34,6 +34,20 @@ async fn main() -> Result<()> {
         samples_dir = %cfg.samples_dir.display(),
         "radio-transcriber starting"
     );
+    info!(
+        models_dir = %cfg.models_dir.display(),
+        auto_download_models = cfg.auto_download_models,
+        vad_model_path = %cfg.vad_model_path.display(),
+        whisper_model_path = %cfg.whisper_model_path.display(),
+        whisper_threads = cfg.whisper_threads,
+        whisper_initial_prompt = cfg.whisper_initial_prompt.is_some(),
+        vad_threshold = cfg.vad_threshold,
+        vad_pre_roll_ms = cfg.vad_pre_roll_ms,
+        vad_min_speech_ms = cfg.vad_min_speech_ms,
+        vad_silence_ms = cfg.vad_silence_ms,
+        vad_max_speech_ms = cfg.vad_max_speech_ms,
+        "speech pipeline configuration"
+    );
 
     let entries = verify_samples_dir(&cfg.samples_dir).await?;
     info!(
