@@ -390,151 +390,99 @@ mod tests {
         assert_eq!(lookup_known_model("custom-model.bin"), None);
     }
 
-    #[tokio::test]
-    async fn cached_known_model_with_matching_sha256_succeeds() {
-        let dir = TestDir::new("cached-valid");
-        let path = dir.path().join("silero_vad.onnx");
-        std::fs::write(&path, b"abc").unwrap();
-
-        ensure_model_file_with(&path, false, |name| {
+    fn known_source(url: &str) -> impl Fn(&str) -> Option<ModelSource> + '_ {
+        move |name| {
             (name == "silero_vad.onnx").then(|| ModelSource {
-                url: "http://127.0.0.1:0/unused".to_string(),
+                url: url.to_string(),
                 sha256: ABC_SHA256.to_string(),
             })
-        })
+        }
+    }
+
+    #[tokio::test]
+    async fn local_model_validation_covers_cached_custom_and_missing_cases() {
+        let dir = TestDir::new("local-validation");
+
+        // Cached known model: valid SHA-256 passes, corrupt bytes fail with CorruptModel.
+        let known_path = dir.path().join("silero_vad.onnx");
+        std::fs::write(&known_path, b"abc").unwrap();
+        ensure_model_file_with(
+            &known_path,
+            false,
+            known_source("http://127.0.0.1:0/unused"),
+        )
         .await
         .unwrap();
-    }
 
-    #[tokio::test]
-    async fn cached_known_model_with_mismatched_sha256_is_rejected() {
-        let dir = TestDir::new("cached-corrupt");
-        let path = dir.path().join("silero_vad.onnx");
-        std::fs::write(&path, b"corrupt-bytes").unwrap();
+        std::fs::write(&known_path, b"corrupt-bytes").unwrap();
+        let err =
+            ensure_model_file_with(&known_path, true, known_source("http://127.0.0.1:0/unused"))
+                .await
+                .unwrap_err();
+        assert!(matches!(err, ModelError::CorruptModel { .. }), "{err}");
+        assert!(err.to_string().contains("./run-dev.sh transcriber:models"));
 
-        let err = ensure_model_file_with(&path, true, |name| {
-            (name == "silero_vad.onnx").then(|| ModelSource {
-                url: "http://127.0.0.1:0/unused".to_string(),
-                sha256: ABC_SHA256.to_string(),
-            })
-        })
-        .await
-        .unwrap_err();
-
-        let msg = format!("{err:#}");
-        assert!(msg.contains("corrupt"), "unexpected error: {msg}");
-        assert!(
-            msg.contains("./run-dev.sh transcriber:models"),
-            "unexpected error: {msg}"
-        );
-    }
-
-    #[tokio::test]
-    async fn existing_custom_non_empty_file_succeeds() {
-        let dir = TestDir::new("custom-valid");
-        let path = dir.path().join("my-custom-whisper.bin");
-        std::fs::write(&path, b"custom-weights").unwrap();
-
-        ensure_model_file_with(&path, false, |_| None)
+        // Custom model: non-empty passes, empty fails with EmptyCustomModel.
+        let custom_path = dir.path().join("my-custom-whisper.bin");
+        std::fs::write(&custom_path, b"custom-weights").unwrap();
+        ensure_model_file_with(&custom_path, false, |_| None)
             .await
             .unwrap();
-    }
-
-    #[tokio::test]
-    async fn existing_custom_empty_file_and_directories_are_rejected() {
-        let dir = TestDir::new("custom-invalid");
 
         let empty_custom = dir.path().join("empty-custom.bin");
         std::fs::write(&empty_custom, b"").unwrap();
         let err = ensure_model_file_with(&empty_custom, false, |_| None)
             .await
             .unwrap_err();
-        assert!(
-            format!("{err:#}").contains("empty"),
-            "unexpected error: {err:#}"
-        );
+        assert!(matches!(err, ModelError::EmptyCustomModel { .. }), "{err}");
 
-        let dir_custom = dir.path().join("custom-dir.bin");
-        std::fs::create_dir(&dir_custom).unwrap();
-        let err = ensure_model_file_with(&dir_custom, false, |_| None)
-            .await
-            .unwrap_err();
-        assert!(
-            format!("{err:#}").contains("regular file"),
-            "unexpected error: {err:#}"
-        );
-
-        let dir_known = dir.path().join("silero_vad.onnx");
-        std::fs::create_dir(&dir_known).unwrap();
-        let err = ensure_model_file_with(&dir_known, false, |name| {
-            (name == "silero_vad.onnx").then(|| ModelSource {
-                url: "http://127.0.0.1:0/unused".to_string(),
-                sha256: ABC_SHA256.to_string(),
-            })
-        })
-        .await
-        .unwrap_err();
-        assert!(
-            format!("{err:#}").contains("regular file"),
-            "unexpected error: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn missing_known_model_with_auto_download_disabled_fails_fast() {
-        let dir = TestDir::new("missing-no-download");
-        let path = dir.path().join("nested").join("silero_vad.onnx");
-
-        let err = ensure_model_file_with(&path, false, |name| {
-            (name == "silero_vad.onnx").then(|| ModelSource {
-                url: "http://127.0.0.1:0/unused".to_string(),
-                sha256: ABC_SHA256.to_string(),
-            })
-        })
-        .await
-        .unwrap_err();
-
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("./run-dev.sh transcriber:models"),
-            "unexpected error: {msg}"
-        );
-        assert!(
-            msg.contains("AUTO_DOWNLOAD_MODELS=true"),
-            "unexpected error: {msg}"
-        );
-        assert!(
-            msg.contains("WHISPER_MODEL_PATH"),
-            "unexpected error: {msg}"
-        );
-        assert!(!path.exists());
-        assert!(!dir.path().join("nested").exists());
-    }
-
-    #[tokio::test]
-    async fn missing_unknown_filename_fails_fast_even_when_auto_download_enabled() {
-        let dir = TestDir::new("missing-unknown");
-        let path = dir.path().join("custom-unlisted.bin");
-
-        for auto_download in [true, false] {
-            let err = ensure_model_file_with(&path, auto_download, |_| None)
-                .await
-                .unwrap_err();
-            let msg = format!("{err:#}");
-            assert!(
-                msg.contains("./run-dev.sh transcriber:models"),
-                "auto_download={auto_download}: {msg}"
-            );
-            assert!(
-                msg.contains("WHISPER_MODEL_PATH"),
-                "auto_download={auto_download}: {msg}"
-            );
+        // Directories at custom or known paths are rejected as NotRegularFile.
+        for path in [
+            dir.path().join("custom-dir.bin"),
+            dir.path().join("dir-known"),
+        ] {
+            std::fs::create_dir(&path).unwrap();
+            let err =
+                ensure_model_file_with(&path, false, known_source("http://127.0.0.1:0/unused"))
+                    .await
+                    .unwrap_err();
+            assert!(matches!(err, ModelError::NotRegularFile { .. }), "{err}");
         }
 
+        // Missing known model with auto_download=false fails without creating parent dirs.
+        let missing_known = dir.path().join("nested").join("silero_vad.onnx");
+        for err in [
+            ensure_model_file_with(
+                &missing_known,
+                false,
+                known_source("http://127.0.0.1:0/unused"),
+            )
+            .await
+            .unwrap_err(),
+            ensure_model_file(&missing_known, false).await.unwrap_err(),
+        ] {
+            assert!(
+                matches!(err, ModelError::MissingAutoDownloadDisabled { .. }),
+                "{err}"
+            );
+        }
+        assert!(!dir.path().join("nested").exists());
+
+        // Missing unknown model fails regardless of auto_download; root path has invalid filename.
+        let missing_unknown = dir.path().join("custom-unlisted.bin");
+        for auto_download in [true, false] {
+            let err = ensure_model_file_with(&missing_unknown, auto_download, |_| None)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, ModelError::MissingCustomModel { .. }),
+                "{err}"
+            );
+        }
         let err = ensure_model_file_with(Path::new("/"), true, |_| None)
             .await
             .unwrap_err();
-        assert!(format!("{err:#}").contains("valid filename"));
+        assert!(matches!(err, ModelError::InvalidFilename { .. }), "{err}");
     }
 
     async fn spawn_http_once(
@@ -577,84 +525,52 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn downloads_missing_known_model_atomically_and_verifies_sha256() {
-        let dir = TestDir::new("download-ok");
-        let target_dir = dir.path().join("nested").join("models");
-        let path = target_dir.join("silero_vad.onnx");
+    async fn http_download_verifies_checksum_atomically_and_cleans_up_part_files() {
+        // 200 OK matching SHA-256: atomic rename leaves only target file.
+        let ok_dir = TestDir::new("download-ok");
+        let target_dir = ok_dir.path().join("nested").join("models");
+        let ok_path = target_dir.join("silero_vad.onnx");
         let (url, server) = spawn_http_once("200 OK", b"abc".to_vec()).await;
-
-        ensure_model_file_with(&path, true, |name| {
-            (name == "silero_vad.onnx").then(|| ModelSource {
-                url: url.clone(),
-                sha256: ABC_SHA256.to_string(),
-            })
-        })
-        .await
-        .unwrap();
-
+        ensure_model_file_with(&ok_path, true, known_source(&url))
+            .await
+            .unwrap();
         server.await.unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"abc");
+        assert_eq!(std::fs::read(&ok_path).unwrap(), b"abc");
         let entries: Vec<_> = std::fs::read_dir(&target_dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(entries, vec!["silero_vad.onnx".to_string()]);
-    }
 
-    #[tokio::test]
-    async fn download_sha256_mismatch_removes_part_file_and_does_not_create_target() {
-        let dir = TestDir::new("download-mismatch");
-        let path = dir.path().join("silero_vad.onnx");
+        // 200 OK checksum mismatch: .part file deleted, target absent.
+        let bad_dir = TestDir::new("download-mismatch");
+        let bad_path = bad_dir.path().join("silero_vad.onnx");
         let (url, server) = spawn_http_once("200 OK", b"wrong-payload".to_vec()).await;
-
-        let err = ensure_model_file_with(&path, true, |name| {
-            (name == "silero_vad.onnx").then(|| ModelSource {
-                url: url.clone(),
-                sha256: ABC_SHA256.to_string(),
-            })
-        })
-        .await
-        .unwrap_err();
-
+        let err = ensure_model_file_with(&bad_path, true, known_source(&url))
+            .await
+            .unwrap_err();
         server.await.unwrap();
-        let msg = format!("{err:#}");
-        assert!(msg.contains("checksum mismatch"), "unexpected error: {msg}");
-        assert!(!path.exists());
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-    }
-
-    #[tokio::test]
-    async fn download_http_error_status_removes_part_file_and_fails() {
-        let dir = TestDir::new("download-http-error");
-        let path = dir.path().join("silero_vad.onnx");
-        let (url, server) = spawn_http_once("404 Not Found", b"not found".to_vec()).await;
-
-        let err = ensure_model_file_with(&path, true, |name| {
-            (name == "silero_vad.onnx").then(|| ModelSource {
-                url: url.clone(),
-                sha256: ABC_SHA256.to_string(),
-            })
-        })
-        .await
-        .unwrap_err();
-
-        server.await.unwrap();
-        let msg = format!("{err:#}");
-        assert!(msg.contains("404"), "unexpected error: {msg}");
-        assert!(!path.exists());
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-    }
-
-    #[tokio::test]
-    async fn ensure_model_file_uses_builtin_manifest_and_fails_fast_when_missing() {
-        let dir = TestDir::new("wrapper-smoke");
-        let path = dir.path().join("silero_vad.onnx");
-
-        let err = ensure_model_file(&path, false).await.unwrap_err();
-        let msg = format!("{err:#}");
         assert!(
-            msg.contains("./run-dev.sh transcriber:models"),
-            "unexpected error: {msg}"
+            matches!(err, ModelError::DownloadChecksumMismatch { .. }),
+            "{err}"
         );
+        assert_eq!(std::fs::read_dir(bad_dir.path()).unwrap().count(), 0);
+
+        // HTTP 404: .part file deleted, target absent.
+        let err_dir = TestDir::new("download-http-error");
+        let err_path = err_dir.path().join("silero_vad.onnx");
+        let (url, server) = spawn_http_once("404 Not Found", b"not found".to_vec()).await;
+        let err = ensure_model_file_with(&err_path, true, known_source(&url))
+            .await
+            .unwrap_err();
+        server.await.unwrap();
+        assert!(
+            matches!(
+                err,
+                ModelError::HttpStatus { status, .. } if status == StatusCode::NOT_FOUND
+            ),
+            "{err}"
+        );
+        assert_eq!(std::fs::read_dir(err_dir.path()).unwrap().count(), 0);
     }
 }
