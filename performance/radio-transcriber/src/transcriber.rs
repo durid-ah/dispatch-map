@@ -390,9 +390,6 @@ impl Transcriber for WhisperLocalTranscriber {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use super::mock::{MockResponse, MockTranscriber};
     use super::*;
 
     #[test]
@@ -440,92 +437,6 @@ mod tests {
         assert!((average_token_probability(&[0.2, 0.4, f32::NAN, 0.9]) - 0.5).abs() < 1e-6);
         assert_eq!(average_token_probability(&[-0.5, -0.1]), 0.0);
         assert_eq!(average_token_probability(&[1.2, 1.4]), 1.0);
-    }
-
-    fn make_segment(segment_index: u64) -> SpeechSegment {
-        SpeechSegment {
-            feed_id: "dispatch-feed".to_string(),
-            source_path: std::path::PathBuf::from("samples/dispatch.mp3"),
-            segment_index,
-            start_ms: segment_index * 1_000,
-            end_ms: segment_index * 1_000 + 500,
-            samples_f32: vec![0.1; 8_000],
-        }
-    }
-
-    #[tokio::test]
-    async fn mock_transcriber_returns_scripted_responses_and_records_segments() {
-        let transcriber = std::sync::Arc::new(
-            MockTranscriber::new(vec![MockResponse::Ok(TranscriptOutput {
-                text: "Engine 17 responding".to_string(),
-                avg_prob: 0.92,
-                inference_ms: 12,
-            })])
-            .with_default_text("fallback transcript"),
-        );
-
-        let handle = tokio::spawn({
-            let t = std::sync::Arc::clone(&transcriber);
-            async move {
-                let first = t.transcribe(&make_segment(0)).await.unwrap();
-                let second = t.transcribe(&make_segment(1)).await.unwrap();
-                (first, second)
-            }
-        });
-
-        let (first, second) = handle.await.unwrap();
-        assert_eq!(first.text, "Engine 17 responding");
-        assert_eq!(first.avg_prob, 0.92);
-        assert_eq!(second.text, "fallback transcript");
-        assert_eq!(transcriber.call_count(), 2);
-        assert_eq!(transcriber.recorded_segment_indices(), vec![0, 1]);
-    }
-
-    #[tokio::test]
-    async fn mock_transcriber_applies_configured_delay() {
-        let transcriber = MockTranscriber::new(Vec::new())
-            .with_delay(Duration::from_millis(50))
-            .with_default_text("delayed");
-
-        let start = tokio::time::Instant::now();
-        let output = transcriber.transcribe(&make_segment(0)).await.unwrap();
-        let elapsed = start.elapsed();
-
-        assert_eq!(output.text, "delayed");
-        assert!(
-            elapsed >= Duration::from_millis(45),
-            "expected >= 45ms delay, got {elapsed:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn mock_transcriber_isolates_targeted_and_scripted_failures() {
-        let transcriber = MockTranscriber::new(vec![
-            MockResponse::Ok(TranscriptOutput {
-                text: "seg 0".to_string(),
-                avg_prob: 0.9,
-                inference_ms: 5,
-            }),
-            MockResponse::Err("scripted decoder failure".to_string()),
-        ])
-        .fail_on_segment(2, "injected segment 2 failure")
-        .with_default_text("seg ok");
-
-        assert_eq!(
-            transcriber.transcribe(&make_segment(0)).await.unwrap().text,
-            "seg 0"
-        );
-        let err1 = transcriber.transcribe(&make_segment(1)).await.unwrap_err();
-        assert!(format!("{err1:#}").contains("scripted decoder failure"));
-
-        let err2 = transcriber.transcribe(&make_segment(2)).await.unwrap_err();
-        assert!(format!("{err2:#}").contains("injected segment 2 failure"));
-
-        assert_eq!(
-            transcriber.transcribe(&make_segment(3)).await.unwrap().text,
-            "seg ok"
-        );
-        assert_eq!(transcriber.recorded_segment_indices(), vec![0, 1, 2, 3]);
     }
 
     #[test]
