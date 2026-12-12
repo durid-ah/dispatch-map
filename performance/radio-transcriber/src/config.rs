@@ -331,33 +331,53 @@ mod tests {
     }
 
     #[test]
-    fn defaults_when_unset() {
+    fn defaults_and_empty_fallbacks() {
         let cfg = Config::from_env(env(&[])).unwrap();
         assert_eq!(cfg.ingest_mode, IngestMode::File);
         assert_eq!(cfg.audio_file_path, PathBuf::from(DEFAULT_AUDIO_FILE_PATH));
         assert!(cfg.simulate_realtime);
         assert_eq!(cfg.samples_dir, PathBuf::from(DEFAULT_SAMPLES_DIR));
-        assert_eq!(cfg.sample_rate, DEFAULT_SAMPLE_RATE);
-        assert_eq!(cfg.chunk_duration_ms, DEFAULT_CHUNK_DURATION_MS);
-    }
+        assert_eq!(cfg.sample_rate, 16_000);
+        assert_eq!(cfg.chunk_duration_ms, 100);
+        assert_eq!(cfg.models_dir, PathBuf::from("models"));
+        assert!(cfg.auto_download_models);
+        assert_eq!(cfg.vad_model_path, PathBuf::from("models/silero_vad.onnx"));
+        assert_eq!(
+            cfg.whisper_model_path,
+            PathBuf::from("models/ggml-base.en-q5_1.bin")
+        );
+        assert!((1..=4).contains(&cfg.whisper_threads));
+        assert_eq!(cfg.whisper_initial_prompt, None);
+        assert_eq!(cfg.vad_threshold, 0.5);
+        assert_eq!(cfg.vad_pre_roll_ms, 300);
+        assert_eq!(cfg.vad_min_speech_ms, 250);
+        assert_eq!(cfg.vad_silence_ms, 500);
+        assert_eq!(cfg.vad_max_speech_ms, 28_000);
 
-    #[test]
-    fn empty_values_fall_back_to_defaults() {
-        let cfg = Config::from_env(env(&[
+        let with_blanks = Config::from_env(env(&[
             ("INGEST_MODE", ""),
             ("AUDIO_FILE_PATH", "  "),
             ("SAMPLE_RATE", ""),
             ("CHUNK_DURATION_MS", "  "),
+            ("WHISPER_INITIAL_PROMPT", "   "),
         ]))
         .unwrap();
-        assert_eq!(cfg.ingest_mode, IngestMode::File);
-        assert_eq!(cfg.audio_file_path, PathBuf::from(DEFAULT_AUDIO_FILE_PATH));
-        assert_eq!(cfg.sample_rate, DEFAULT_SAMPLE_RATE);
-        assert_eq!(cfg.chunk_duration_ms, DEFAULT_CHUNK_DURATION_MS);
+        assert_eq!(with_blanks, cfg);
     }
 
     #[test]
-    fn overrides_are_applied() {
+    fn valid_overrides_and_boundaries() {
+        let derived = Config::from_env(env(&[("MODELS_DIR", "/app/models")])).unwrap();
+        assert_eq!(derived.models_dir, PathBuf::from("/app/models"));
+        assert_eq!(
+            derived.vad_model_path,
+            PathBuf::from("/app/models/silero_vad.onnx")
+        );
+        assert_eq!(
+            derived.whisper_model_path,
+            PathBuf::from("/app/models/ggml-base.en-q5_1.bin")
+        );
+
         let cfg = Config::from_env(env(&[
             ("INGEST_MODE", "FILE"),
             ("AUDIO_FILE_PATH", "samples/other.wav"),
@@ -365,6 +385,17 @@ mod tests {
             ("SAMPLES_DIR", "/app/samples"),
             ("SAMPLE_RATE", "16000"),
             ("CHUNK_DURATION_MS", "250"),
+            ("MODELS_DIR", "/app/models"),
+            ("AUTO_DOWNLOAD_MODELS", "false"),
+            ("VAD_MODEL_PATH", "/opt/vad.onnx"),
+            ("WHISPER_MODEL_PATH", "/opt/ggml-small.en.bin"),
+            ("WHISPER_THREADS", "8"),
+            ("WHISPER_INITIAL_PROMPT", "Engine 5, Medic 12"),
+            ("VAD_THRESHOLD", "1.0"),
+            ("VAD_PRE_ROLL_MS", "2000"),
+            ("VAD_MIN_SPEECH_MS", "100"),
+            ("VAD_SILENCE_MS", "800"),
+            ("VAD_MAX_SPEECH_MS", "29500"),
         ]))
         .unwrap();
         assert_eq!(cfg.ingest_mode, IngestMode::File);
@@ -373,216 +404,26 @@ mod tests {
         assert_eq!(cfg.samples_dir, PathBuf::from("/app/samples"));
         assert_eq!(cfg.sample_rate, 16_000);
         assert_eq!(cfg.chunk_duration_ms, 250);
-    }
-
-    #[test]
-    fn rejects_sample_rate_other_than_16khz() {
-        for bad in ["8000", "44100", "48000"] {
-            let err = Config::from_env(env(&[("SAMPLE_RATE", bad)])).unwrap_err();
-            let msg = format!("{err:#}");
-            assert!(msg.contains("SAMPLE_RATE"), "input {bad}: {msg}");
-            assert!(msg.contains("16000"), "input {bad}: {msg}");
-        }
-    }
-
-    #[test]
-    fn model_paths_default_under_models_dir() {
-        let cfg = Config::from_env(env(&[])).unwrap();
-        assert_eq!(cfg.models_dir, PathBuf::from("models"));
-        assert!(cfg.auto_download_models);
-        assert_eq!(cfg.vad_model_path, PathBuf::from("models/silero_vad.onnx"));
-        assert_eq!(
-            cfg.whisper_model_path,
-            PathBuf::from("models/ggml-base.en-q5_1.bin")
-        );
-    }
-
-    #[test]
-    fn model_paths_follow_overridden_models_dir() {
-        let cfg = Config::from_env(env(&[("MODELS_DIR", "/app/models")])).unwrap();
-        assert_eq!(cfg.models_dir, PathBuf::from("/app/models"));
-        assert_eq!(
-            cfg.vad_model_path,
-            PathBuf::from("/app/models/silero_vad.onnx")
-        );
-        assert_eq!(
-            cfg.whisper_model_path,
-            PathBuf::from("/app/models/ggml-base.en-q5_1.bin")
-        );
-    }
-
-    #[test]
-    fn model_settings_overrides_are_applied() {
-        let cfg = Config::from_env(env(&[
-            ("MODELS_DIR", "/app/models"),
-            ("AUTO_DOWNLOAD_MODELS", "false"),
-            ("VAD_MODEL_PATH", "/opt/vad.onnx"),
-            ("WHISPER_MODEL_PATH", "/opt/ggml-small.en.bin"),
-        ]))
-        .unwrap();
         assert!(!cfg.auto_download_models);
         assert_eq!(cfg.vad_model_path, PathBuf::from("/opt/vad.onnx"));
         assert_eq!(
             cfg.whisper_model_path,
             PathBuf::from("/opt/ggml-small.en.bin")
         );
-    }
-
-    #[test]
-    fn rejects_invalid_auto_download_models() {
-        let err = Config::from_env(env(&[("AUTO_DOWNLOAD_MODELS", "sometimes")])).unwrap_err();
-        assert!(format!("{err:#}").contains("AUTO_DOWNLOAD_MODELS"));
-    }
-
-    #[test]
-    fn whisper_defaults() {
-        let cfg = Config::from_env(env(&[])).unwrap();
-        assert!(
-            (1..=4).contains(&cfg.whisper_threads),
-            "default WHISPER_THREADS should be capped to 1..=4, got {}",
-            cfg.whisper_threads
-        );
-        assert_eq!(cfg.whisper_initial_prompt, None);
-    }
-
-    #[test]
-    fn whisper_overrides_are_applied() {
-        let cfg = Config::from_env(env(&[
-            ("WHISPER_THREADS", "8"),
-            (
-                "WHISPER_INITIAL_PROMPT",
-                "Engine 5, Medic 12, respond code 3.",
-            ),
-        ]))
-        .unwrap();
         assert_eq!(cfg.whisper_threads, 8);
         assert_eq!(
             cfg.whisper_initial_prompt.as_deref(),
-            Some("Engine 5, Medic 12, respond code 3.")
+            Some("Engine 5, Medic 12")
         );
-    }
-
-    #[test]
-    fn rejects_invalid_whisper_threads() {
-        for bad in ["0", "-2", "many"] {
-            let err = Config::from_env(env(&[("WHISPER_THREADS", bad)])).unwrap_err();
-            assert!(
-                format!("{err:#}").contains("WHISPER_THREADS"),
-                "input {bad}"
-            );
-        }
-    }
-
-    #[test]
-    fn vad_threshold_defaults_to_half() {
-        let cfg = Config::from_env(env(&[])).unwrap();
-        assert_eq!(cfg.vad_threshold, 0.5);
-    }
-
-    #[test]
-    fn vad_threshold_accepts_upper_bound() {
-        let cfg = Config::from_env(env(&[("VAD_THRESHOLD", "1.0")])).unwrap();
         assert_eq!(cfg.vad_threshold, 1.0);
-    }
-
-    #[test]
-    fn rejects_vad_threshold_outside_unit_interval() {
-        for bad in ["0", "0.0", "-0.2", "1.01", "NaN", "high"] {
-            let err = Config::from_env(env(&[("VAD_THRESHOLD", bad)])).unwrap_err();
-            assert!(format!("{err:#}").contains("VAD_THRESHOLD"), "input {bad}");
-        }
-    }
-
-    #[test]
-    fn vad_timing_defaults() {
-        let cfg = Config::from_env(env(&[])).unwrap();
-        assert_eq!(cfg.vad_pre_roll_ms, 300);
-        assert_eq!(cfg.vad_min_speech_ms, 250);
-        assert_eq!(cfg.vad_silence_ms, 500);
-    }
-
-    #[test]
-    fn vad_timing_overrides_are_applied() {
-        let cfg = Config::from_env(env(&[
-            ("VAD_PRE_ROLL_MS", "0"),
-            ("VAD_MIN_SPEECH_MS", "100"),
-            ("VAD_SILENCE_MS", "800"),
-        ]))
-        .unwrap();
-        assert_eq!(cfg.vad_pre_roll_ms, 0);
+        assert_eq!(cfg.vad_pre_roll_ms, 2_000);
         assert_eq!(cfg.vad_min_speech_ms, 100);
         assert_eq!(cfg.vad_silence_ms, 800);
-
-        let cfg = Config::from_env(env(&[("VAD_PRE_ROLL_MS", "2000")])).unwrap();
-        assert_eq!(cfg.vad_pre_roll_ms, 2_000);
-    }
-
-    #[test]
-    fn rejects_invalid_vad_timing() {
-        for (key, bad) in [
-            ("VAD_PRE_ROLL_MS", "2001"),
-            ("VAD_PRE_ROLL_MS", "-1"),
-            ("VAD_MIN_SPEECH_MS", "0"),
-            ("VAD_MIN_SPEECH_MS", "short"),
-            ("VAD_SILENCE_MS", "0"),
-            ("VAD_SILENCE_MS", "-500"),
-        ] {
-            let err = Config::from_env(env(&[(key, bad)])).unwrap_err();
-            assert!(format!("{err:#}").contains(key), "{key}={bad}");
-        }
-    }
-
-    #[test]
-    fn vad_max_speech_defaults_to_28s() {
-        let cfg = Config::from_env(env(&[])).unwrap();
-        assert_eq!(cfg.vad_max_speech_ms, 28_000);
-    }
-
-    #[test]
-    fn vad_max_speech_accepts_upper_bound() {
-        let cfg = Config::from_env(env(&[("VAD_MAX_SPEECH_MS", "29500")])).unwrap();
         assert_eq!(cfg.vad_max_speech_ms, 29_500);
-    }
 
-    #[test]
-    fn rejects_vad_max_speech_above_whisper_window() {
-        let err = Config::from_env(env(&[("VAD_MAX_SPEECH_MS", "29501")])).unwrap_err();
-        assert!(format!("{err:#}").contains("VAD_MAX_SPEECH_MS"));
-    }
+        let zero_preroll = Config::from_env(env(&[("VAD_PRE_ROLL_MS", "0")])).unwrap();
+        assert_eq!(zero_preroll.vad_pre_roll_ms, 0);
 
-    #[test]
-    fn rejects_vad_max_speech_not_above_min_speech() {
-        for (min, max) in [("1000", "1000"), ("1000", "999")] {
-            let err = Config::from_env(env(&[
-                ("VAD_MIN_SPEECH_MS", min),
-                ("VAD_MAX_SPEECH_MS", max),
-            ]))
-            .unwrap_err();
-            let msg = format!("{err:#}");
-            assert!(
-                msg.contains("VAD_MAX_SPEECH_MS"),
-                "min={min} max={max}: {msg}"
-            );
-            assert!(
-                msg.contains("VAD_MIN_SPEECH_MS"),
-                "min={min} max={max}: {msg}"
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_unparseable_vad_max_speech() {
-        for bad in ["0", "-1", "long"] {
-            let err = Config::from_env(env(&[("VAD_MAX_SPEECH_MS", bad)])).unwrap_err();
-            assert!(
-                format!("{err:#}").contains("VAD_MAX_SPEECH_MS"),
-                "input {bad}"
-            );
-        }
-    }
-
-    #[test]
-    fn parses_boolean_variants() {
         for (raw, expected) in [
             ("true", true),
             ("1", true),
@@ -593,37 +434,77 @@ mod tests {
             ("No", false),
             ("off", false),
         ] {
-            assert_eq!(parse_bool(raw).unwrap(), expected, "input {raw}");
+            let bool_cfg = Config::from_env(env(&[("SIMULATE_REALTIME", raw)])).unwrap();
+            assert_eq!(bool_cfg.simulate_realtime, expected, "input {raw}");
         }
     }
 
     #[test]
-    fn rejects_invalid_boolean() {
-        let err = Config::from_env(env(&[("SIMULATE_REALTIME", "maybe")])).unwrap_err();
-        assert!(format!("{err:#}").contains("SIMULATE_REALTIME"));
-    }
+    fn rejects_invalid_env_values() {
+        assert!(matches!(
+            Config::from_env(env(&[("INGEST_MODE", "stream")])),
+            Err(ConfigError::UnsupportedIngestMode(_))
+        ));
 
-    #[test]
-    fn rejects_unsupported_ingest_mode() {
-        let err = Config::from_env(env(&[("INGEST_MODE", "stream")])).unwrap_err();
-        assert!(err.to_string().contains("unsupported INGEST_MODE"));
-    }
-
-    #[test]
-    fn rejects_invalid_sample_rate() {
-        for bad in ["0", "-16000", "fast"] {
-            let err = Config::from_env(env(&[("SAMPLE_RATE", bad)])).unwrap_err();
-            assert!(format!("{err:#}").contains("SAMPLE_RATE"), "input {bad}");
-        }
-    }
-
-    #[test]
-    fn rejects_invalid_chunk_duration() {
-        for bad in ["0", "-50", "abc"] {
-            let err = Config::from_env(env(&[("CHUNK_DURATION_MS", bad)])).unwrap_err();
+        for bad_rate in ["8000", "44100", "48000"] {
             assert!(
-                format!("{err:#}").contains("CHUNK_DURATION_MS"),
-                "input {bad}"
+                matches!(
+                    Config::from_env(env(&[("SAMPLE_RATE", bad_rate)])),
+                    Err(ConfigError::UnsupportedSampleRate {
+                        required: 16_000,
+                        ..
+                    })
+                ),
+                "SAMPLE_RATE={bad_rate}"
+            );
+        }
+
+        for (min, max) in [("1000", "1000"), ("1000", "999")] {
+            assert!(
+                matches!(
+                    Config::from_env(env(&[
+                        ("VAD_MIN_SPEECH_MS", min),
+                        ("VAD_MAX_SPEECH_MS", max)
+                    ])),
+                    Err(ConfigError::MaxSpeechNotAboveMin { .. })
+                ),
+                "min={min} max={max}"
+            );
+        }
+
+        for (expected_key, bad) in [
+            ("SIMULATE_REALTIME", "maybe"),
+            ("AUTO_DOWNLOAD_MODELS", "sometimes"),
+            ("SAMPLE_RATE", "0"),
+            ("SAMPLE_RATE", "-16000"),
+            ("SAMPLE_RATE", "fast"),
+            ("CHUNK_DURATION_MS", "0"),
+            ("CHUNK_DURATION_MS", "-50"),
+            ("CHUNK_DURATION_MS", "abc"),
+            ("WHISPER_THREADS", "0"),
+            ("WHISPER_THREADS", "-2"),
+            ("WHISPER_THREADS", "many"),
+            ("VAD_THRESHOLD", "0"),
+            ("VAD_THRESHOLD", "0.0"),
+            ("VAD_THRESHOLD", "-0.2"),
+            ("VAD_THRESHOLD", "1.01"),
+            ("VAD_THRESHOLD", "NaN"),
+            ("VAD_THRESHOLD", "high"),
+            ("VAD_PRE_ROLL_MS", "2001"),
+            ("VAD_PRE_ROLL_MS", "-1"),
+            ("VAD_MIN_SPEECH_MS", "0"),
+            ("VAD_MIN_SPEECH_MS", "short"),
+            ("VAD_SILENCE_MS", "0"),
+            ("VAD_SILENCE_MS", "-500"),
+            ("VAD_MAX_SPEECH_MS", "0"),
+            ("VAD_MAX_SPEECH_MS", "-1"),
+            ("VAD_MAX_SPEECH_MS", "long"),
+            ("VAD_MAX_SPEECH_MS", "29501"),
+        ] {
+            let err = Config::from_env(env(&[(expected_key, bad)])).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::InvalidEnvVar { key, .. } if key == expected_key),
+                "{expected_key}={bad}: {err}"
             );
         }
     }
