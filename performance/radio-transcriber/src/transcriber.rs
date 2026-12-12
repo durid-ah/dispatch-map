@@ -1,11 +1,16 @@
 //! Speech-to-text transcription of speech segments.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, Once};
+use std::time::{Duration, Instant};
 
-use anyhow::bail;
+use anyhow::{bail, Context, Result};
+use whisper_rs::{
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
+};
 
+use crate::config::Config;
 use crate::types::{SpeechSegment, Transcriber, TranscriptOutput};
 
 const KNOWN_ARTIFACT_TAGS: &[&str] = &[
@@ -221,6 +226,150 @@ impl Transcriber for MockTranscriber {
     }
 }
 
+/// Configuration for [`WhisperLocalTranscriber`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhisperConfig {
+    pub model_path: PathBuf,
+    pub threads: u32,
+    pub initial_prompt: Option<String>,
+}
+
+impl From<&Config> for WhisperConfig {
+    fn from(cfg: &Config) -> Self {
+        Self {
+            model_path: cfg.whisper_model_path.clone(),
+            threads: cfg.whisper_threads,
+            initial_prompt: cfg.whisper_initial_prompt.clone(),
+        }
+    }
+}
+
+static WHISPER_LOGGING_ONCE: Once = Once::new();
+
+/// Embedded local speech-to-text backend backed by `whisper-rs` (`whisper.cpp`).
+pub struct WhisperLocalTranscriber {
+    ctx: Arc<WhisperContext>,
+    state: Arc<Mutex<WhisperState>>,
+    threads: i32,
+    initial_prompt: Option<String>,
+}
+
+impl WhisperLocalTranscriber {
+    /// Load the GGML Whisper model from `config.model_path` and allocate a reusable state.
+    pub fn new(config: WhisperConfig) -> Result<Self> {
+        if config.threads == 0 {
+            bail!("invalid Whisper threads: must be > 0");
+        }
+        let threads = i32::try_from(config.threads).context("WHISPER_THREADS exceeds i32::MAX")?;
+
+        WHISPER_LOGGING_ONCE.call_once(whisper_rs::install_logging_hooks);
+
+        let mut ctx_params = WhisperContextParameters::new();
+        ctx_params.use_gpu(cfg!(any(feature = "metal", feature = "cuda")));
+
+        let ctx =
+            WhisperContext::new_with_params(&config.model_path, ctx_params).with_context(|| {
+                format!(
+                    "failed to load Whisper GGML model from '{}'",
+                    config.model_path.display()
+                )
+            })?;
+        let state = ctx
+            .create_state()
+            .context("failed to allocate initial Whisper inference state")?;
+
+        Ok(Self {
+            ctx: Arc::new(ctx),
+            state: Arc::new(Mutex::new(state)),
+            threads,
+            initial_prompt: config.initial_prompt,
+        })
+    }
+}
+
+impl Transcriber for WhisperLocalTranscriber {
+    async fn transcribe(&self, segment: &SpeechSegment) -> Result<TranscriptOutput> {
+        if segment.samples_f32.is_empty() {
+            return Ok(TranscriptOutput {
+                text: String::new(),
+                avg_prob: 0.0,
+                inference_ms: 0,
+            });
+        }
+
+        let ctx = Arc::clone(&self.ctx);
+        let state_mutex = Arc::clone(&self.state);
+        let samples = segment.samples_f32.clone();
+        let threads = self.threads;
+        let initial_prompt = self.initial_prompt.clone();
+
+        tokio::task::spawn_blocking(move || {
+            let started = Instant::now();
+            let mut state = state_mutex
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Whisper state mutex poisoned"))?;
+
+            let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+            params.set_n_threads(threads);
+            params.set_language(Some("en"));
+            params.set_translate(false);
+            params.set_no_context(true);
+            params.set_temperature(0.0);
+            params.set_suppress_blank(true);
+            params.set_no_speech_thold(0.6);
+            params.set_print_special(false);
+            params.set_print_progress(false);
+            params.set_print_realtime(false);
+            params.set_print_timestamps(false);
+            if let Some(prompt) = initial_prompt.as_deref() {
+                params.set_initial_prompt(prompt);
+            }
+
+            state
+                .full(params, &samples)
+                .context("Whisper inference failed")?;
+
+            let eot_id = ctx.token_eot();
+            let mut raw_text = String::new();
+            let mut token_probs = Vec::new();
+
+            for seg in state.as_iter() {
+                let text = seg
+                    .to_str_lossy()
+                    .context("failed to read decoded Whisper segment text")?;
+                if !raw_text.is_empty() && !text.is_empty() {
+                    raw_text.push(' ');
+                }
+                raw_text.push_str(&text);
+
+                for token_idx in 0..seg.n_tokens() {
+                    if let Some(token) = seg.get_token(token_idx) {
+                        if token.token_id() < eot_id {
+                            token_probs.push(token.token_probability());
+                        }
+                    }
+                }
+            }
+
+            let text = sanitize_transcript(&raw_text);
+            let avg_prob = if text.is_empty() {
+                0.0
+            } else {
+                average_token_probability(&token_probs)
+            };
+            let inference_ms = started.elapsed().as_millis() as u64;
+
+            Ok(TranscriptOutput {
+                text,
+                avg_prob,
+                inference_ms,
+            })
+        })
+        .await
+        .context("Whisper blocking inference task panicked")?
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,5 +505,92 @@ mod tests {
             "seg ok"
         );
         assert_eq!(transcriber.recorded_segment_indices(), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn whisper_config_maps_from_app_config() {
+        let cfg = crate::config::Config::from_env(|key| match key {
+            "WHISPER_MODEL_PATH" => Some("/opt/ggml-small.en-q5_1.bin".to_string()),
+            "WHISPER_THREADS" => Some("3".to_string()),
+            "WHISPER_INITIAL_PROMPT" => Some("Engine 17, Medic 4".to_string()),
+            _ => None,
+        })
+        .unwrap();
+
+        let wcfg = WhisperConfig::from(&cfg);
+        assert_eq!(
+            wcfg.model_path,
+            std::path::PathBuf::from("/opt/ggml-small.en-q5_1.bin")
+        );
+        assert_eq!(wcfg.threads, 3);
+        assert_eq!(wcfg.initial_prompt.as_deref(), Some("Engine 17, Medic 4"));
+    }
+
+    #[test]
+    fn whisper_local_transcriber_rejects_zero_threads_and_missing_model() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<WhisperLocalTranscriber>();
+
+        let err_threads = WhisperLocalTranscriber::new(WhisperConfig {
+            model_path: std::path::PathBuf::from("models/ggml-base.en-q5_1.bin"),
+            threads: 0,
+            initial_prompt: None,
+        })
+        .err()
+        .expect("threads == 0 should error");
+        assert!(format!("{err_threads:#}").contains("threads"));
+
+        let missing = std::env::temp_dir().join("radio-transcriber-missing-whisper.bin");
+        let _ = std::fs::remove_file(&missing);
+        let err_missing = WhisperLocalTranscriber::new(WhisperConfig {
+            model_path: missing,
+            threads: 1,
+            initial_prompt: None,
+        })
+        .err()
+        .expect("missing model should error");
+        assert!(format!("{err_missing:#}").contains("Whisper"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires models/ggml-base.en-q5_1.bin fetched via ./run-dev.sh transcriber:models"]
+    async fn whisper_local_transcriber_filters_silence_using_real_model() {
+        let model_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("models/ggml-base.en-q5_1.bin");
+        let transcriber = WhisperLocalTranscriber::new(WhisperConfig {
+            model_path: model_path.clone(),
+            threads: 2,
+            initial_prompt: None,
+        })
+        .unwrap();
+
+        let silence_segment = SpeechSegment {
+            feed_id: "silence".to_string(),
+            source_path: std::path::PathBuf::from("samples/silence.wav"),
+            segment_index: 0,
+            start_ms: 0,
+            end_ms: 1_000,
+            samples_f32: vec![0.0_f32; 16_000],
+        };
+
+        let output = transcriber.transcribe(&silence_segment).await.unwrap();
+        assert!(
+            output.text.is_empty(),
+            "expected silence to filter to empty text, got {:?}",
+            output.text
+        );
+        assert!((0.0..=1.0).contains(&output.avg_prob));
+
+        let prompted_transcriber = WhisperLocalTranscriber::new(WhisperConfig {
+            model_path,
+            threads: 2,
+            initial_prompt: Some("Engine 17, Medic 4".to_string()),
+        })
+        .unwrap();
+        let prompted = prompted_transcriber
+            .transcribe(&silence_segment)
+            .await
+            .unwrap();
+        assert!((0.0..=1.0).contains(&prompted.avg_prob));
     }
 }
