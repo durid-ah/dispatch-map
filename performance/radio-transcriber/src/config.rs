@@ -15,6 +15,10 @@ pub const DEFAULT_SAMPLE_RATE: u32 = 16_000;
 pub const REQUIRED_SAMPLE_RATE: u32 = 16_000;
 pub const DEFAULT_CHANNELS: u16 = 1;
 pub const DEFAULT_CHUNK_DURATION_MS: u32 = 100;
+pub const DEFAULT_MODELS_DIR: &str = "models";
+pub const DEFAULT_AUTO_DOWNLOAD_MODELS: bool = true;
+pub const DEFAULT_VAD_MODEL_FILE: &str = "silero_vad.onnx";
+pub const DEFAULT_WHISPER_MODEL_FILE: &str = "ggml-base.en-q5_1.bin";
 
 /// Source from which audio is ingested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +55,14 @@ pub struct Config {
     pub samples_dir: PathBuf,
     pub sample_rate: u32,
     pub chunk_duration_ms: u32,
+    /// Directory holding model weights.
+    pub models_dir: PathBuf,
+    /// Fetch missing model weights on startup.
+    pub auto_download_models: bool,
+    /// Silero VAD ONNX model (defaults to `<MODELS_DIR>/silero_vad.onnx`).
+    pub vad_model_path: PathBuf,
+    /// Whisper GGML model (defaults to `<MODELS_DIR>/ggml-base.en-q5_1.bin`).
+    pub whisper_model_path: PathBuf,
 }
 
 impl Config {
@@ -95,6 +107,22 @@ impl Config {
             None => DEFAULT_CHUNK_DURATION_MS,
         };
 
+        let models_dir =
+            PathBuf::from(get("MODELS_DIR").unwrap_or_else(|| DEFAULT_MODELS_DIR.to_string()));
+
+        let auto_download_models = match get("AUTO_DOWNLOAD_MODELS") {
+            Some(raw) => parse_bool(&raw).context("invalid AUTO_DOWNLOAD_MODELS")?,
+            None => DEFAULT_AUTO_DOWNLOAD_MODELS,
+        };
+
+        let vad_model_path = get("VAD_MODEL_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| models_dir.join(DEFAULT_VAD_MODEL_FILE));
+
+        let whisper_model_path = get("WHISPER_MODEL_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| models_dir.join(DEFAULT_WHISPER_MODEL_FILE));
+
         Ok(Config {
             ingest_mode,
             audio_file_path,
@@ -102,6 +130,10 @@ impl Config {
             samples_dir,
             sample_rate,
             chunk_duration_ms,
+            models_dir,
+            auto_download_models,
+            vad_model_path,
+            whisper_model_path,
         })
     }
 }
@@ -191,6 +223,55 @@ mod tests {
             assert!(msg.contains("SAMPLE_RATE"), "input {bad}: {msg}");
             assert!(msg.contains("16000"), "input {bad}: {msg}");
         }
+    }
+
+    #[test]
+    fn model_paths_default_under_models_dir() {
+        let cfg = Config::from_env(env(&[])).unwrap();
+        assert_eq!(cfg.models_dir, PathBuf::from("models"));
+        assert!(cfg.auto_download_models);
+        assert_eq!(cfg.vad_model_path, PathBuf::from("models/silero_vad.onnx"));
+        assert_eq!(
+            cfg.whisper_model_path,
+            PathBuf::from("models/ggml-base.en-q5_1.bin")
+        );
+    }
+
+    #[test]
+    fn model_paths_follow_overridden_models_dir() {
+        let cfg = Config::from_env(env(&[("MODELS_DIR", "/app/models")])).unwrap();
+        assert_eq!(cfg.models_dir, PathBuf::from("/app/models"));
+        assert_eq!(
+            cfg.vad_model_path,
+            PathBuf::from("/app/models/silero_vad.onnx")
+        );
+        assert_eq!(
+            cfg.whisper_model_path,
+            PathBuf::from("/app/models/ggml-base.en-q5_1.bin")
+        );
+    }
+
+    #[test]
+    fn model_settings_overrides_are_applied() {
+        let cfg = Config::from_env(env(&[
+            ("MODELS_DIR", "/app/models"),
+            ("AUTO_DOWNLOAD_MODELS", "false"),
+            ("VAD_MODEL_PATH", "/opt/vad.onnx"),
+            ("WHISPER_MODEL_PATH", "/opt/ggml-small.en.bin"),
+        ]))
+        .unwrap();
+        assert!(!cfg.auto_download_models);
+        assert_eq!(cfg.vad_model_path, PathBuf::from("/opt/vad.onnx"));
+        assert_eq!(
+            cfg.whisper_model_path,
+            PathBuf::from("/opt/ggml-small.en.bin")
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_auto_download_models() {
+        let err = Config::from_env(env(&[("AUTO_DOWNLOAD_MODELS", "sometimes")])).unwrap_err();
+        assert!(format!("{err:#}").contains("AUTO_DOWNLOAD_MODELS"));
     }
 
     #[test]
