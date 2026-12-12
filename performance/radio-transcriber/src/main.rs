@@ -162,47 +162,36 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
-    fn temp_dir(name: &str) -> PathBuf {
+    #[tokio::test]
+    async fn verify_samples_dir_lists_entries_and_rejects_invalid_paths() {
         let dir = std::env::temp_dir().join(format!(
-            "radio-transcriber-test-{}-{}",
-            name,
+            "radio-transcriber-samples-test-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[tokio::test]
-    async fn verify_samples_dir_lists_entries() {
-        let dir = temp_dir("list");
+        let file = dir.join("not-a-dir.txt");
         std::fs::write(dir.join("b.wav"), b"").unwrap();
         std::fs::write(dir.join("a.mp3"), b"").unwrap();
+        std::fs::write(&file, b"").unwrap();
 
         let entries = verify_samples_dir(&dir).await.unwrap();
-        assert_eq!(entries, vec!["a.mp3".to_string(), "b.wav".to_string()]);
-
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn verify_samples_dir_missing_errors() {
-        let dir = std::env::temp_dir().join("radio-transcriber-test-definitely-missing");
-        let _ = std::fs::remove_dir_all(&dir);
-        let err = verify_samples_dir(&dir).await.unwrap_err();
-        assert!(err.to_string().contains("not accessible"));
-    }
-
-    #[tokio::test]
-    async fn verify_samples_dir_rejects_file() {
-        let dir = temp_dir("file");
-        let file = dir.join("not-a-dir.txt");
-        std::fs::write(&file, b"").unwrap();
+        assert_eq!(
+            entries,
+            vec![
+                "a.mp3".to_string(),
+                "b.wav".to_string(),
+                "not-a-dir.txt".to_string()
+            ]
+        );
 
         let err = verify_samples_dir(&file).await.unwrap_err();
         assert!(err.to_string().contains("not a directory"));
+
+        let missing = dir.join("missing");
+        let err = verify_samples_dir(&missing).await.unwrap_err();
+        assert!(err.to_string().contains("not accessible"));
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

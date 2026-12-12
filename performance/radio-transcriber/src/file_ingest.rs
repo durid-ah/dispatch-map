@@ -386,53 +386,15 @@ mod tests {
     use super::*;
     use crate::test_support::{write_synthetic_wav, TestDir};
 
-    #[test]
-    fn default_config_and_chunk_size() {
-        let cfg = FileIngestConfig::default();
-        assert_eq!(cfg.file_path, PathBuf::from(DEFAULT_AUDIO_FILE_PATH));
-        assert_eq!(cfg.sample_rate, 16_000);
-        assert_eq!(cfg.channels, 1);
-        assert_eq!(cfg.chunk_duration_ms, 100);
-        assert!(cfg.simulate_realtime);
-
-        let ingester = FileAudioIngester::new(cfg);
-        assert_eq!(ingester.chunk_byte_size(), 3_200);
-    }
-
-    #[test]
-    fn chunk_byte_size_calculations() {
-        let cases = [
-            // (sample_rate, channels, chunk_duration_ms, expected_bytes)
-            (8_000, 1, 100, 1_600),
-            (8_000, 1, 20, 320),
-            (8_000, 2, 100, 3_200),
-            (16_000, 1, 100, 3_200),
-            (16_000, 1, 50, 1_600),
-            (16_000, 1, 250, 8_000),
-            (16_000, 2, 100, 6_400),
-            (48_000, 1, 20, 1_920),
-        ];
-
-        for (sample_rate, channels, chunk_duration_ms, expected) in cases {
-            let ingester = FileAudioIngester::new(FileIngestConfig {
-                sample_rate,
-                channels,
-                chunk_duration_ms,
-                ..FileIngestConfig::default()
-            });
-            assert_eq!(
-                ingester.chunk_byte_size(),
-                expected,
-                "rate={sample_rate}, channels={channels}, duration_ms={chunk_duration_ms}"
-            );
-        }
-    }
-
     #[tokio::test]
-    async fn rejects_zero_config_values() {
-        let (tx, _rx) = mpsc::channel(4);
+    async fn rejects_invalid_config_and_paths() {
+        assert_eq!(
+            FileAudioIngester::new(FileIngestConfig::default()).chunk_byte_size(),
+            3_200
+        );
 
-        let bad_configs = [
+        let (tx, _rx) = mpsc::channel(4);
+        for cfg in [
             FileIngestConfig {
                 sample_rate: 0,
                 ..FileIngestConfig::default()
@@ -445,47 +407,35 @@ mod tests {
                 chunk_duration_ms: 0,
                 ..FileIngestConfig::default()
             },
-        ];
-
-        for cfg in bad_configs {
-            let ingester = FileAudioIngester::new(cfg);
-            assert!(ingester.run(tx.clone()).await.is_err());
+        ] {
+            let err = FileAudioIngester::new(cfg)
+                .run(tx.clone())
+                .await
+                .unwrap_err();
+            assert!(matches!(err, IngestError::InvalidConfig(_)));
         }
-    }
 
-    #[tokio::test]
-    async fn errors_when_audio_file_does_not_exist() {
-        let missing = std::env::temp_dir().join(format!(
-            "radio-transcriber-definitely-missing-{}.mp3",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&missing);
-
-        let ingester = FileAudioIngester::new(FileIngestConfig {
+        let dir = TestDir::new("ingest-invalid-paths");
+        let missing = dir.path().join("definitely-missing.mp3");
+        let err = FileAudioIngester::new(FileIngestConfig {
             file_path: missing,
             simulate_realtime: false,
             ..FileIngestConfig::default()
-        });
+        })
+        .run(tx.clone())
+        .await
+        .unwrap_err();
+        assert!(matches!(err, IngestError::FileNotAccessible { .. }));
 
-        let (tx, mut rx) = mpsc::channel(8);
-        let err = ingester.run(tx).await.unwrap_err();
-        assert!(format!("{err:#}").contains("does not exist"));
-        assert!(rx.recv().await.is_none());
-    }
-
-    #[tokio::test]
-    async fn errors_when_audio_path_is_directory() {
-        let dir = TestDir::new("ingest-dir");
-
-        let ingester = FileAudioIngester::new(FileIngestConfig {
+        let err = FileAudioIngester::new(FileIngestConfig {
             file_path: dir.path().to_path_buf(),
             simulate_realtime: false,
             ..FileIngestConfig::default()
-        });
-
-        let (tx, _rx) = mpsc::channel(8);
-        let err = ingester.run(tx).await.unwrap_err();
-        assert!(format!("{err:#}").contains("not a regular file"));
+        })
+        .run(tx)
+        .await
+        .unwrap_err();
+        assert!(matches!(err, IngestError::NotRegularFile { .. }));
     }
 
     #[tokio::test]

@@ -29,7 +29,6 @@ tests:
   - performance/radio-transcriber/src/models.rs
   - performance/radio-transcriber/src/pipeline.rs
   - performance/radio-transcriber/src/transcriber.rs
-  - performance/radio-transcriber/src/types.rs
   - performance/radio-transcriber/src/vad.rs
 ---
 

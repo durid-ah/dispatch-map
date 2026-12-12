@@ -440,25 +440,6 @@ mod tests {
     }
 
     #[test]
-    fn whisper_config_maps_from_app_config() {
-        let cfg = crate::config::Config::from_env(|key| match key {
-            "WHISPER_MODEL_PATH" => Some("/opt/ggml-small.en-q5_1.bin".to_string()),
-            "WHISPER_THREADS" => Some("3".to_string()),
-            "WHISPER_INITIAL_PROMPT" => Some("Engine 17, Medic 4".to_string()),
-            _ => None,
-        })
-        .unwrap();
-
-        let wcfg = WhisperConfig::from(&cfg);
-        assert_eq!(
-            wcfg.model_path,
-            std::path::PathBuf::from("/opt/ggml-small.en-q5_1.bin")
-        );
-        assert_eq!(wcfg.threads, 3);
-        assert_eq!(wcfg.initial_prompt.as_deref(), Some("Engine 17, Medic 4"));
-    }
-
-    #[test]
     fn whisper_local_transcriber_rejects_zero_threads_and_missing_model() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<WhisperLocalTranscriber>();

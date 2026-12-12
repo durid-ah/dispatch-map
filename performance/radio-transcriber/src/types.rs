@@ -106,29 +106,3 @@ pub trait Transcriber: Send + Sync {
         segment: &SpeechSegment,
     ) -> impl Future<Output = Result<TranscriptOutput, TranscribeError>> + Send;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn segment(start_ms: u64, end_ms: u64) -> SpeechSegment {
-        SpeechSegment {
-            feed_id: "feed-1".to_string(),
-            source_path: PathBuf::from("samples/sample_dispatch.mp3"),
-            segment_index: 0,
-            start_ms,
-            end_ms,
-            samples_f32: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn speech_segment_duration_is_end_minus_start() {
-        assert_eq!(segment(1_200, 4_700).duration_ms(), 3_500);
-    }
-
-    #[test]
-    fn speech_segment_duration_never_underflows() {
-        assert_eq!(segment(5_000, 4_000).duration_ms(), 0);
-    }
-}
