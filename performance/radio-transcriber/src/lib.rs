@@ -8,4 +8,5 @@ pub mod config;
 pub mod file_ingest;
 pub mod models;
 pub mod transcriber;
+pub mod types;
 pub mod vad;
