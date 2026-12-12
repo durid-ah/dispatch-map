@@ -20,6 +20,9 @@ tests:
   - Do not include historical "Problem / Proposed Solution" RFC framing or one-off implementation phase checklists.
   - Keep `source_files` and `tests` exact (individual repo-relative paths, no globs or brace expansions).
   - Update this file in place in the same branch/PR whenever the feature changes.
+  - Be concise: describe behavior, invariants, and contracts, not implementation. Do not restate
+    function signatures, struct fields, exported symbols, or individual test contents already
+    discoverable via `source_files`/`tests`. State each fact once. Target < 800 words.
 -->
 
 ## 1. Overview
