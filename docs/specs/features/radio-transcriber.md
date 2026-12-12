@@ -17,6 +17,7 @@ source_files:
   - performance/radio-transcriber/src/types.rs
   - performance/radio-transcriber/src/models.rs
   - performance/radio-transcriber/src/pipeline.rs
+  - performance/radio-transcriber/src/test_support.rs
   - performance/radio-transcriber/src/vad.rs
   - performance/radio-transcriber/src/transcriber.rs
   - scripts/fetch_transcriber_models.sh
@@ -28,7 +29,6 @@ tests:
   - performance/radio-transcriber/src/models.rs
   - performance/radio-transcriber/src/pipeline.rs
   - performance/radio-transcriber/src/transcriber.rs
-  - performance/radio-transcriber/src/types.rs
   - performance/radio-transcriber/src/vad.rs
 ---
 

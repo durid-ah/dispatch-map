@@ -488,6 +488,7 @@ pub fn pcm_s16le_to_f32(pcm_bytes: &[u8]) -> Result<Vec<f32>, VadError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::ScriptedScorer;
 
     #[test]
     fn pcm_s16le_to_f32_converts_samples_and_rejects_odd_byte_length() {
@@ -504,16 +505,6 @@ mod tests {
             format!("{err:#}").contains("even"),
             "unexpected error: {err:#}"
         );
-    }
-
-    struct SilentScorer;
-
-    impl FrameSpeechScorer for SilentScorer {
-        fn score_frame(&mut self, _frame_512: &[f32; 512]) -> Result<f32, ScoreError> {
-            Ok(0.0)
-        }
-
-        fn reset(&mut self) {}
     }
 
     fn make_chunk(samples: &[i16], sample_rate: u32, channels: u16, sequence: u64) -> AudioChunk {
@@ -544,7 +535,7 @@ mod tests {
         assert_eq!(vad_cfg.max_speech_ms, 28_000);
 
         assert!(VadSegmenter::new(
-            SilentScorer,
+            ScriptedScorer::constant(0.0),
             VadConfig {
                 sample_rate: 8_000,
                 ..VadConfig::default()
@@ -552,7 +543,7 @@ mod tests {
         )
         .is_err());
         assert!(VadSegmenter::new(
-            SilentScorer,
+            ScriptedScorer::constant(0.0),
             VadConfig {
                 threshold: 0.0,
                 ..VadConfig::default()
@@ -560,7 +551,7 @@ mod tests {
         )
         .is_err());
         assert!(VadSegmenter::new(
-            SilentScorer,
+            ScriptedScorer::constant(0.0),
             VadConfig {
                 min_speech_ms: 500,
                 max_speech_ms: 500,
@@ -569,36 +560,16 @@ mod tests {
         )
         .is_err());
 
-        let mut seg = VadSegmenter::new(SilentScorer, VadConfig::default()).unwrap();
+        let mut seg =
+            VadSegmenter::new(ScriptedScorer::constant(0.0), VadConfig::default()).unwrap();
         assert!(seg.push_chunk(&make_chunk(&[0; 16], 8_000, 1, 0)).is_err());
         assert!(seg.push_chunk(&make_chunk(&[0; 16], 16_000, 2, 0)).is_err());
     }
 
     #[test]
     fn reframes_1600_sample_chunks_into_512_sample_windows_with_remainder_carry() {
-        use std::sync::{Arc, Mutex};
-
-        struct RecordingScorer {
-            frames: Arc<Mutex<Vec<[f32; 512]>>>,
-        }
-
-        impl FrameSpeechScorer for RecordingScorer {
-            fn score_frame(&mut self, frame_512: &[f32; 512]) -> Result<f32, ScoreError> {
-                self.frames.lock().unwrap().push(*frame_512);
-                Ok(0.0)
-            }
-
-            fn reset(&mut self) {}
-        }
-
-        let frames = Arc::new(Mutex::new(Vec::new()));
-        let mut seg = VadSegmenter::new(
-            RecordingScorer {
-                frames: Arc::clone(&frames),
-            },
-            VadConfig::default(),
-        )
-        .unwrap();
+        let (scorer, frames) = ScriptedScorer::constant(0.0).with_frame_recording();
+        let mut seg = VadSegmenter::new(scorer, VadConfig::default()).unwrap();
 
         let chunk1_samples: Vec<i16> = (0..1_600).map(|i| (i % 10_000) as i16).collect();
         let chunk2_samples: Vec<i16> = (1_600..3_200).map(|i| (i % 10_000) as i16).collect();
@@ -631,29 +602,6 @@ mod tests {
         assert_eq!(captured[3].as_slice(), expected_frame4.as_slice());
     }
 
-    struct ScriptedScorer {
-        probs: Vec<f32>,
-        idx: usize,
-    }
-
-    impl ScriptedScorer {
-        fn new(probs: Vec<f32>) -> Self {
-            Self { probs, idx: 0 }
-        }
-    }
-
-    impl FrameSpeechScorer for ScriptedScorer {
-        fn score_frame(&mut self, _frame_512: &[f32; 512]) -> Result<f32, ScoreError> {
-            let p = self.probs.get(self.idx).copied().unwrap_or(0.0);
-            self.idx += 1;
-            Ok(p)
-        }
-
-        fn reset(&mut self) {
-            self.idx = 0;
-        }
-    }
-
     #[test]
     fn retains_300ms_preroll_at_speech_onset() {
         // 20 silent frames (10,240 samples = 640 ms)
@@ -668,7 +616,8 @@ mod tests {
             .map(|i| ((i % 20_000) as i16) - 10_000)
             .collect();
 
-        let mut seg = VadSegmenter::new(ScriptedScorer::new(probs), VadConfig::default()).unwrap();
+        let mut seg =
+            VadSegmenter::new(ScriptedScorer::from_probs(probs), VadConfig::default()).unwrap();
         let emitted = seg.push_chunk(&make_chunk(&samples, 16_000, 1, 0)).unwrap();
 
         assert_eq!(emitted.len(), 1);
@@ -692,7 +641,8 @@ mod tests {
         probs.extend(vec![0.0; 16]);
         let samples = vec![1_000_i16; probs.len() * 512];
 
-        let mut seg = VadSegmenter::new(ScriptedScorer::new(probs), VadConfig::default()).unwrap();
+        let mut seg =
+            VadSegmenter::new(ScriptedScorer::from_probs(probs), VadConfig::default()).unwrap();
         let emitted = seg.push_chunk(&make_chunk(&samples, 16_000, 1, 0)).unwrap();
         assert!(emitted.is_empty());
         assert!(seg.flush_eof().unwrap().is_empty());
@@ -712,7 +662,8 @@ mod tests {
         probs.extend(vec![0.0; 16]);
 
         let samples = vec![500_i16; probs.len() * 512];
-        let mut seg = VadSegmenter::new(ScriptedScorer::new(probs), VadConfig::default()).unwrap();
+        let mut seg =
+            VadSegmenter::new(ScriptedScorer::from_probs(probs), VadConfig::default()).unwrap();
         let emitted = seg.push_chunk(&make_chunk(&samples, 16_000, 1, 0)).unwrap();
 
         assert_eq!(emitted.len(), 1);
@@ -731,7 +682,8 @@ mod tests {
             .map(|i| ((i % 30_000) as i16) - 15_000)
             .collect();
 
-        let mut seg = VadSegmenter::new(ScriptedScorer::new(probs), VadConfig::default()).unwrap();
+        let mut seg =
+            VadSegmenter::new(ScriptedScorer::from_probs(probs), VadConfig::default()).unwrap();
         let mut emitted = seg.push_chunk(&make_chunk(&samples, 16_000, 1, 0)).unwrap();
         emitted.extend(seg.flush_eof().unwrap());
 
@@ -755,30 +707,9 @@ mod tests {
 
     #[test]
     fn flush_eof_zero_pads_remainder_frame_and_emits_trailing_speech() {
-        use std::sync::{Arc, Mutex};
-
-        struct CaptureScorer {
-            frames: Arc<Mutex<Vec<[f32; 512]>>>,
-        }
-
-        impl FrameSpeechScorer for CaptureScorer {
-            fn score_frame(&mut self, frame_512: &[f32; 512]) -> Result<f32, ScoreError> {
-                self.frames.lock().unwrap().push(*frame_512);
-                Ok(0.9)
-            }
-
-            fn reset(&mut self) {}
-        }
-
         // 500 ms = 8,000 samples = 15 * 512 + 320 remainder
-        let frames = Arc::new(Mutex::new(Vec::new()));
-        let mut seg = VadSegmenter::new(
-            CaptureScorer {
-                frames: Arc::clone(&frames),
-            },
-            VadConfig::default(),
-        )
-        .unwrap();
+        let (scorer, frames) = ScriptedScorer::constant(0.9).with_frame_recording();
+        let mut seg = VadSegmenter::new(scorer, VadConfig::default()).unwrap();
 
         let samples: Vec<i16> = (1..=8_000).map(|i| (i % 10_000) as i16).collect();
         let emitted = seg.push_chunk(&make_chunk(&samples, 16_000, 1, 0)).unwrap();
@@ -810,7 +741,8 @@ mod tests {
         probs.extend(vec![0.0; 16]);
 
         let samples = vec![2_000_i16; probs.len() * 512];
-        let mut seg = VadSegmenter::new(ScriptedScorer::new(probs), VadConfig::default()).unwrap();
+        let mut seg =
+            VadSegmenter::new(ScriptedScorer::from_probs(probs), VadConfig::default()).unwrap();
         let emitted = seg.push_chunk(&make_chunk(&samples, 16_000, 1, 0)).unwrap();
 
         assert_eq!(emitted.len(), 2);
@@ -833,7 +765,7 @@ mod tests {
     fn flush_eof_preserves_all_segments_when_remainder_triggers_max_speech_split() {
         // max_speech_ms = 48 ms -> 768 samples; push 812 samples (1 * 512 + 300 remainder).
         let mut seg = VadSegmenter::new(
-            ScriptedScorer::new(vec![0.9, 0.9]),
+            ScriptedScorer::from_probs(vec![0.9, 0.9]),
             VadConfig {
                 pre_roll_ms: 0,
                 min_speech_ms: 16,

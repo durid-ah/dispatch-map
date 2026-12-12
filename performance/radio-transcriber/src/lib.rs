@@ -7,6 +7,8 @@ pub mod config;
 pub mod file_ingest;
 pub mod models;
 pub mod pipeline;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod transcriber;
 pub mod types;
 pub mod vad;
