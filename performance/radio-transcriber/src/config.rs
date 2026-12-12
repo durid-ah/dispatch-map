@@ -11,6 +11,8 @@ pub const DEFAULT_AUDIO_FILE_PATH: &str = "samples/sample_dispatch.mp3";
 pub const DEFAULT_SIMULATE_REALTIME: bool = true;
 pub const DEFAULT_SAMPLES_DIR: &str = "samples";
 pub const DEFAULT_SAMPLE_RATE: u32 = 16_000;
+/// The only supported PCM sample rate (Silero VAD and Whisper both expect 16 kHz).
+pub const REQUIRED_SAMPLE_RATE: u32 = 16_000;
 pub const DEFAULT_CHANNELS: u16 = 1;
 pub const DEFAULT_CHUNK_DURATION_MS: u32 = 100;
 
@@ -81,6 +83,12 @@ impl Config {
             Some(raw) => parse_positive_u32(&raw).context("invalid SAMPLE_RATE")?,
             None => DEFAULT_SAMPLE_RATE,
         };
+        if sample_rate != REQUIRED_SAMPLE_RATE {
+            bail!(
+                "invalid SAMPLE_RATE: must be {REQUIRED_SAMPLE_RATE}, got {sample_rate} \
+                 (FFmpeg resamples all inputs to 16,000 Hz, the rate required by Silero VAD and Whisper)"
+            );
+        }
 
         let chunk_duration_ms = match get("CHUNK_DURATION_MS") {
             Some(raw) => parse_positive_u32(&raw).context("invalid CHUNK_DURATION_MS")?,
@@ -163,7 +171,7 @@ mod tests {
             ("AUDIO_FILE_PATH", "samples/other.wav"),
             ("SIMULATE_REALTIME", "false"),
             ("SAMPLES_DIR", "/app/samples"),
-            ("SAMPLE_RATE", "8000"),
+            ("SAMPLE_RATE", "16000"),
             ("CHUNK_DURATION_MS", "250"),
         ]))
         .unwrap();
@@ -171,8 +179,18 @@ mod tests {
         assert_eq!(cfg.audio_file_path, PathBuf::from("samples/other.wav"));
         assert!(!cfg.simulate_realtime);
         assert_eq!(cfg.samples_dir, PathBuf::from("/app/samples"));
-        assert_eq!(cfg.sample_rate, 8_000);
+        assert_eq!(cfg.sample_rate, 16_000);
         assert_eq!(cfg.chunk_duration_ms, 250);
+    }
+
+    #[test]
+    fn rejects_sample_rate_other_than_16khz() {
+        for bad in ["8000", "44100", "48000"] {
+            let err = Config::from_env(env(&[("SAMPLE_RATE", bad)])).unwrap_err();
+            let msg = format!("{err:#}");
+            assert!(msg.contains("SAMPLE_RATE"), "input {bad}: {msg}");
+            assert!(msg.contains("16000"), "input {bad}: {msg}");
+        }
     }
 
     #[test]
