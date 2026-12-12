@@ -26,6 +26,9 @@ pub const DEFAULT_VAD_PRE_ROLL_MS: u32 = 300;
 pub const MAX_VAD_PRE_ROLL_MS: u32 = 2_000;
 pub const DEFAULT_VAD_MIN_SPEECH_MS: u32 = 250;
 pub const DEFAULT_VAD_SILENCE_MS: u32 = 500;
+pub const DEFAULT_VAD_MAX_SPEECH_MS: u32 = 28_000;
+/// Upper bound for `VAD_MAX_SPEECH_MS`, keeping segments inside Whisper's 30 s window.
+pub const MAX_VAD_MAX_SPEECH_MS: u32 = 29_500;
 
 /// Source from which audio is ingested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +85,8 @@ pub struct Config {
     pub vad_min_speech_ms: u32,
     /// Trailing silence that closes a segment (`> 0`).
     pub vad_silence_ms: u32,
+    /// Force-split segments longer than this, in `(VAD_MIN_SPEECH_MS..=29500]` ms.
+    pub vad_max_speech_ms: u32,
 }
 
 impl Config {
@@ -171,6 +176,24 @@ impl Config {
             None => DEFAULT_VAD_SILENCE_MS,
         };
 
+        let vad_max_speech_ms = match get("VAD_MAX_SPEECH_MS") {
+            Some(raw) => parse_positive_u32(&raw)
+                .and_then(|v| {
+                    if v > MAX_VAD_MAX_SPEECH_MS {
+                        bail!("expected a value <= {MAX_VAD_MAX_SPEECH_MS}, got {v}");
+                    }
+                    Ok(v)
+                })
+                .context("invalid VAD_MAX_SPEECH_MS")?,
+            None => DEFAULT_VAD_MAX_SPEECH_MS,
+        };
+        if vad_max_speech_ms <= vad_min_speech_ms {
+            bail!(
+                "invalid VAD_MAX_SPEECH_MS: must be greater than VAD_MIN_SPEECH_MS \
+                 ({vad_max_speech_ms} <= {vad_min_speech_ms})"
+            );
+        }
+
         Ok(Config {
             ingest_mode,
             audio_file_path,
@@ -188,6 +211,7 @@ impl Config {
             vad_pre_roll_ms,
             vad_min_speech_ms,
             vad_silence_ms,
+            vad_max_speech_ms,
         })
     }
 }
@@ -452,6 +476,55 @@ mod tests {
         ] {
             let err = Config::from_env(env(&[(key, bad)])).unwrap_err();
             assert!(format!("{err:#}").contains(key), "{key}={bad}");
+        }
+    }
+
+    #[test]
+    fn vad_max_speech_defaults_to_28s() {
+        let cfg = Config::from_env(env(&[])).unwrap();
+        assert_eq!(cfg.vad_max_speech_ms, 28_000);
+    }
+
+    #[test]
+    fn vad_max_speech_accepts_upper_bound() {
+        let cfg = Config::from_env(env(&[("VAD_MAX_SPEECH_MS", "29500")])).unwrap();
+        assert_eq!(cfg.vad_max_speech_ms, 29_500);
+    }
+
+    #[test]
+    fn rejects_vad_max_speech_above_whisper_window() {
+        let err = Config::from_env(env(&[("VAD_MAX_SPEECH_MS", "29501")])).unwrap_err();
+        assert!(format!("{err:#}").contains("VAD_MAX_SPEECH_MS"));
+    }
+
+    #[test]
+    fn rejects_vad_max_speech_not_above_min_speech() {
+        for (min, max) in [("1000", "1000"), ("1000", "999")] {
+            let err = Config::from_env(env(&[
+                ("VAD_MIN_SPEECH_MS", min),
+                ("VAD_MAX_SPEECH_MS", max),
+            ]))
+            .unwrap_err();
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains("VAD_MAX_SPEECH_MS"),
+                "min={min} max={max}: {msg}"
+            );
+            assert!(
+                msg.contains("VAD_MIN_SPEECH_MS"),
+                "min={min} max={max}: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unparseable_vad_max_speech() {
+        for bad in ["0", "-1", "long"] {
+            let err = Config::from_env(env(&[("VAD_MAX_SPEECH_MS", bad)])).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("VAD_MAX_SPEECH_MS"),
+                "input {bad}"
+            );
         }
     }
 
