@@ -4,7 +4,6 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use anyhow::{bail, Context, Result};
 use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::Tensor;
@@ -15,7 +14,30 @@ use crate::config::{
     REQUIRED_SAMPLE_RATE,
 };
 use crate::file_ingest::AudioChunk;
-use crate::types::{FrameSpeechScorer, SpeechSegment};
+use crate::types::{FrameSpeechScorer, ScoreError, SpeechSegment};
+
+/// Error returned by [`SileroVadScorer`] and [`VadSegmenter`].
+#[derive(Debug, thiserror::Error)]
+pub enum VadError {
+    #[error("failed to initialize ONNX Runtime environment: {0}")]
+    OrtInit(String),
+    #[error("failed to configure ONNX Runtime session: {0}")]
+    OrtConfig(String),
+    #[error("failed to load Silero VAD ONNX model from '{}': {source}", path.display())]
+    ModelLoad {
+        path: PathBuf,
+        #[source]
+        source: ort::Error,
+    },
+    #[error("invalid VAD configuration: {0}")]
+    InvalidConfig(String),
+    #[error("{0}")]
+    ChunkMismatch(String),
+    #[error("invalid s16le PCM byte length {0}: expected an even number of bytes")]
+    OddPcmByteLength(usize),
+    #[error("VAD frame scoring failed: {0}")]
+    Score(#[from] ScoreError),
+}
 
 /// Sample rate required by Silero VAD v5 (`16,000 Hz`).
 pub const VAD_SAMPLE_RATE: u32 = REQUIRED_SAMPLE_RATE;
@@ -27,7 +49,7 @@ const SILERO_STATE_LEN: usize = 2 * 128;
 
 static ORT_ENV: OnceLock<std::result::Result<Environment, String>> = OnceLock::new();
 
-fn ort_environment() -> Result<Environment> {
+fn ort_environment() -> Result<Environment, VadError> {
     match ORT_ENV.get_or_init(|| {
         ort::init()
             .with_name("radio-transcriber")
@@ -35,7 +57,7 @@ fn ort_environment() -> Result<Environment> {
             .map_err(|err| err.to_string())
     }) {
         Ok(env) => Ok(env.clone()),
-        Err(msg) => bail!("failed to initialize ONNX Runtime environment: {msg}"),
+        Err(msg) => Err(VadError::OrtInit(msg.clone())),
     }
 }
 
@@ -48,18 +70,16 @@ pub struct SileroVadScorer {
 
 impl SileroVadScorer {
     /// Load a Silero VAD v5 ONNX model from `model_path` with `intra_threads = 1`.
-    pub fn new(model_path: &Path) -> Result<Self> {
+    pub fn new(model_path: &Path) -> Result<Self, VadError> {
         let env = ort_environment()?;
         let session = Session::builder(&env)
-            .context("failed to create ONNX Runtime session builder")?
+            .map_err(|e| VadError::OrtConfig(e.to_string()))?
             .with_intra_threads(1)
-            .map_err(|err| anyhow::anyhow!("failed to set ONNX Runtime intra_threads=1: {err}"))?
+            .map_err(|e| VadError::OrtConfig(e.to_string()))?
             .commit_from_file(model_path)
-            .with_context(|| {
-                format!(
-                    "failed to load Silero VAD ONNX model from '{}'",
-                    model_path.display()
-                )
+            .map_err(|source| VadError::ModelLoad {
+                path: model_path.to_path_buf(),
+                source,
             })?;
 
         Ok(Self {
@@ -71,7 +91,7 @@ impl SileroVadScorer {
 }
 
 impl FrameSpeechScorer for SileroVadScorer {
-    fn score_frame(&mut self, frame_512: &[f32; 512]) -> Result<f32> {
+    fn score_frame(&mut self, frame_512: &[f32; 512]) -> Result<f32, ScoreError> {
         let mut input_samples = Vec::with_capacity(SILERO_CONTEXT_SAMPLES + VAD_FRAME_SAMPLES);
         input_samples.extend_from_slice(&self.context);
         input_samples.extend_from_slice(frame_512);
@@ -80,11 +100,12 @@ impl FrameSpeechScorer for SileroVadScorer {
             [1usize, SILERO_CONTEXT_SAMPLES + VAD_FRAME_SAMPLES],
             input_samples,
         ))
-        .context("failed to build Silero VAD input tensor")?;
+        .map_err(|e| ScoreError::with_source("failed to build Silero VAD input tensor", e))?;
         let state_tensor = Tensor::from_array(([2usize, 1, 128], self.state.clone()))
-            .context("failed to build Silero VAD state tensor")?;
-        let sr_tensor = Tensor::from_array(((), vec![VAD_SAMPLE_RATE as i64]))
-            .context("failed to build Silero VAD sample rate tensor")?;
+            .map_err(|e| ScoreError::with_source("failed to build Silero VAD state tensor", e))?;
+        let sr_tensor = Tensor::from_array(((), vec![VAD_SAMPLE_RATE as i64])).map_err(|e| {
+            ScoreError::with_source("failed to build Silero VAD sample rate tensor", e)
+        })?;
 
         let outputs = self
             .session
@@ -93,29 +114,29 @@ impl FrameSpeechScorer for SileroVadScorer {
                 "state" => state_tensor,
                 "sr" => sr_tensor,
             })
-            .context("Silero VAD ONNX inference failed")?;
+            .map_err(|e| ScoreError::with_source("Silero VAD ONNX inference failed", e))?;
 
         let output_value = outputs
             .get("output")
-            .context("Silero VAD ONNX output missing 'output' tensor")?;
-        let (_, output_data) = output_value
-            .try_extract_tensor::<f32>()
-            .context("failed to extract Silero VAD 'output' tensor")?;
+            .ok_or_else(|| ScoreError::new("Silero VAD ONNX output missing 'output' tensor"))?;
+        let (_, output_data) = output_value.try_extract_tensor::<f32>().map_err(|e| {
+            ScoreError::with_source("failed to extract Silero VAD 'output' tensor", e)
+        })?;
         let prob = *output_data
             .first()
-            .context("Silero VAD 'output' tensor was empty")?;
+            .ok_or_else(|| ScoreError::new("Silero VAD 'output' tensor was empty"))?;
 
         let next_state_value = outputs
             .get("stateN")
-            .context("Silero VAD ONNX output missing 'stateN' tensor")?;
-        let (_, next_state_data) = next_state_value
-            .try_extract_tensor::<f32>()
-            .context("failed to extract Silero VAD 'stateN' tensor")?;
+            .ok_or_else(|| ScoreError::new("Silero VAD ONNX output missing 'stateN' tensor"))?;
+        let (_, next_state_data) = next_state_value.try_extract_tensor::<f32>().map_err(|e| {
+            ScoreError::with_source("failed to extract Silero VAD 'stateN' tensor", e)
+        })?;
         if next_state_data.len() != SILERO_STATE_LEN {
-            bail!(
+            return Err(ScoreError::new(format!(
                 "unexpected Silero VAD stateN length {}: expected {SILERO_STATE_LEN}",
                 next_state_data.len()
-            );
+            )));
         }
         self.state.copy_from_slice(next_state_data);
         self.context
@@ -199,39 +220,42 @@ pub struct VadSegmenter<S: FrameSpeechScorer> {
 
 impl<S: FrameSpeechScorer> VadSegmenter<S> {
     /// Validate `config` and initialize a [`VadSegmenter`] around `scorer`.
-    pub fn new(scorer: S, config: VadConfig) -> Result<Self> {
+    pub fn new(scorer: S, config: VadConfig) -> Result<Self, VadError> {
         if config.sample_rate != VAD_SAMPLE_RATE {
-            bail!(
+            return Err(VadError::InvalidConfig(format!(
                 "invalid VAD sample_rate {}: expected {VAD_SAMPLE_RATE}",
                 config.sample_rate
-            );
+            )));
         }
         if !(config.threshold > 0.0 && config.threshold <= 1.0) {
-            bail!(
+            return Err(VadError::InvalidConfig(format!(
                 "invalid VAD threshold {}: expected value in (0.0, 1.0]",
                 config.threshold
-            );
+            )));
         }
         if config.pre_roll_ms > MAX_VAD_PRE_ROLL_MS {
-            bail!(
+            return Err(VadError::InvalidConfig(format!(
                 "invalid VAD pre_roll_ms {}: expected <= {MAX_VAD_PRE_ROLL_MS}",
                 config.pre_roll_ms
-            );
+            )));
         }
         if config.min_speech_ms == 0 {
-            bail!("invalid VAD min_speech_ms: must be > 0");
+            return Err(VadError::InvalidConfig(
+                "invalid VAD min_speech_ms: must be > 0".to_string(),
+            ));
         }
         if config.silence_ms == 0 {
-            bail!("invalid VAD silence_ms: must be > 0");
+            return Err(VadError::InvalidConfig(
+                "invalid VAD silence_ms: must be > 0".to_string(),
+            ));
         }
         if config.max_speech_ms <= config.min_speech_ms
             || config.max_speech_ms > MAX_VAD_MAX_SPEECH_MS
         {
-            bail!(
+            return Err(VadError::InvalidConfig(format!(
                 "invalid VAD max_speech_ms {}: must be in ({}..={MAX_VAD_MAX_SPEECH_MS}]",
-                config.max_speech_ms,
-                config.min_speech_ms
-            );
+                config.max_speech_ms, config.min_speech_ms
+            )));
         }
 
         let enter_threshold = config.threshold;
@@ -261,19 +285,18 @@ impl<S: FrameSpeechScorer> VadSegmenter<S> {
     }
 
     /// Feed a mono 16 kHz `s16le` [`AudioChunk`] and return any completed [`SpeechSegment`]s.
-    pub fn push_chunk(&mut self, chunk: &AudioChunk) -> Result<Vec<SpeechSegment>> {
+    pub fn push_chunk(&mut self, chunk: &AudioChunk) -> Result<Vec<SpeechSegment>, VadError> {
         if chunk.sample_rate != self.config.sample_rate {
-            bail!(
+            return Err(VadError::ChunkMismatch(format!(
                 "audio chunk sample_rate {} does not match configured VAD sample_rate {}",
-                chunk.sample_rate,
-                self.config.sample_rate
-            );
+                chunk.sample_rate, self.config.sample_rate
+            )));
         }
         if chunk.channels != 1 {
-            bail!(
+            return Err(VadError::ChunkMismatch(format!(
                 "VAD expects mono audio (channels == 1), got {} channels",
                 chunk.channels
-            );
+            )));
         }
 
         self.feed_id.clone_from(&chunk.feed_id);
@@ -282,27 +305,21 @@ impl<S: FrameSpeechScorer> VadSegmenter<S> {
         let samples = pcm_s16le_to_f32(&chunk.pcm_bytes)?;
         self.pending_samples.extend_from_slice(&samples);
 
+        let buffered = std::mem::take(&mut self.pending_samples);
+        let (frames, remainder) = buffered.as_chunks::<VAD_FRAME_SAMPLES>();
+        self.pending_samples = remainder.to_vec();
+
         let mut emitted = Vec::new();
-        let full_frames = self.pending_samples.len() / VAD_FRAME_SAMPLES;
-        for frame_idx in 0..full_frames {
-            let start = frame_idx * VAD_FRAME_SAMPLES;
-            let frame: [f32; VAD_FRAME_SAMPLES] = self.pending_samples
-                [start..start + VAD_FRAME_SAMPLES]
-                .try_into()
-                .expect("exact 512-sample frame slice");
-            let prob = self.scorer.score_frame(&frame)?;
-            self.process_scored_samples(&frame, prob, &mut emitted);
-        }
-        if full_frames > 0 {
-            self.pending_samples
-                .drain(..full_frames * VAD_FRAME_SAMPLES);
+        for frame in frames {
+            let prob = self.scorer.score_frame(frame)?;
+            self.process_scored_samples(frame, prob, &mut emitted);
         }
 
         Ok(emitted)
     }
 
     /// Flush any remaining buffered samples at EOF and finalize an open utterance.
-    pub fn flush_eof(&mut self) -> Result<Option<SpeechSegment>> {
+    pub fn flush_eof(&mut self) -> Result<Vec<SpeechSegment>, VadError> {
         let mut emitted = Vec::new();
         if !self.pending_samples.is_empty() {
             let remainder_len = self.pending_samples.len();
@@ -325,7 +342,7 @@ impl<S: FrameSpeechScorer> VadSegmenter<S> {
         }
         self.pre_roll.clear();
 
-        Ok(emitted.pop())
+        Ok(emitted)
     }
 
     fn process_scored_samples(
@@ -454,12 +471,9 @@ fn samples_to_ms(samples: u64) -> u64 {
 }
 
 /// Convert little-endian signed 16-bit PCM bytes (`s16le`) into normalized `f32` samples.
-pub fn pcm_s16le_to_f32(pcm_bytes: &[u8]) -> Result<Vec<f32>> {
+pub fn pcm_s16le_to_f32(pcm_bytes: &[u8]) -> Result<Vec<f32>, VadError> {
     if !pcm_bytes.len().is_multiple_of(2) {
-        bail!(
-            "invalid s16le PCM byte length {}: expected an even number of bytes",
-            pcm_bytes.len()
-        );
+        return Err(VadError::OddPcmByteLength(pcm_bytes.len()));
     }
 
     let mut samples = Vec::with_capacity(pcm_bytes.len() / 2);
@@ -495,7 +509,7 @@ mod tests {
     struct SilentScorer;
 
     impl FrameSpeechScorer for SilentScorer {
-        fn score_frame(&mut self, _frame_512: &[f32; 512]) -> Result<f32> {
+        fn score_frame(&mut self, _frame_512: &[f32; 512]) -> Result<f32, ScoreError> {
             Ok(0.0)
         }
 
@@ -569,7 +583,7 @@ mod tests {
         }
 
         impl FrameSpeechScorer for RecordingScorer {
-            fn score_frame(&mut self, frame_512: &[f32; 512]) -> Result<f32> {
+            fn score_frame(&mut self, frame_512: &[f32; 512]) -> Result<f32, ScoreError> {
                 self.frames.lock().unwrap().push(*frame_512);
                 Ok(0.0)
             }
@@ -629,7 +643,7 @@ mod tests {
     }
 
     impl FrameSpeechScorer for ScriptedScorer {
-        fn score_frame(&mut self, _frame_512: &[f32; 512]) -> Result<f32> {
+        fn score_frame(&mut self, _frame_512: &[f32; 512]) -> Result<f32, ScoreError> {
             let p = self.probs.get(self.idx).copied().unwrap_or(0.0);
             self.idx += 1;
             Ok(p)
@@ -681,7 +695,7 @@ mod tests {
         let mut seg = VadSegmenter::new(ScriptedScorer::new(probs), VadConfig::default()).unwrap();
         let emitted = seg.push_chunk(&make_chunk(&samples, 16_000, 1, 0)).unwrap();
         assert!(emitted.is_empty());
-        assert!(seg.flush_eof().unwrap().is_none());
+        assert!(seg.flush_eof().unwrap().is_empty());
     }
 
     #[test]
@@ -719,9 +733,7 @@ mod tests {
 
         let mut seg = VadSegmenter::new(ScriptedScorer::new(probs), VadConfig::default()).unwrap();
         let mut emitted = seg.push_chunk(&make_chunk(&samples, 16_000, 1, 0)).unwrap();
-        if let Some(tail) = seg.flush_eof().unwrap() {
-            emitted.push(tail);
-        }
+        emitted.extend(seg.flush_eof().unwrap());
 
         assert_eq!(emitted.len(), 2);
         assert_eq!(emitted[0].segment_index, 0);
@@ -750,7 +762,7 @@ mod tests {
         }
 
         impl FrameSpeechScorer for CaptureScorer {
-            fn score_frame(&mut self, frame_512: &[f32; 512]) -> Result<f32> {
+            fn score_frame(&mut self, frame_512: &[f32; 512]) -> Result<f32, ScoreError> {
                 self.frames.lock().unwrap().push(*frame_512);
                 Ok(0.9)
             }
@@ -773,10 +785,9 @@ mod tests {
         assert!(emitted.is_empty());
         assert_eq!(frames.lock().unwrap().len(), 15);
 
-        let tail = seg
-            .flush_eof()
-            .unwrap()
-            .expect("expected EOF speech segment");
+        let mut flushed = seg.flush_eof().unwrap();
+        assert_eq!(flushed.len(), 1);
+        let tail = flushed.pop().unwrap();
         let captured = frames.lock().unwrap();
         assert_eq!(captured.len(), 16);
         assert!(captured[15][..320].iter().all(|&s| s != 0.0));
@@ -816,6 +827,32 @@ mod tests {
         assert_eq!(emitted[1].feed_id, "dispatch-feed");
         assert_eq!(emitted[1].start_ms, 660);
         assert_eq!(emitted[1].end_ms, 1_280);
+    }
+
+    #[test]
+    fn flush_eof_preserves_all_segments_when_remainder_triggers_max_speech_split() {
+        // max_speech_ms = 48 ms -> 768 samples; push 812 samples (1 * 512 + 300 remainder).
+        let mut seg = VadSegmenter::new(
+            ScriptedScorer::new(vec![0.9, 0.9]),
+            VadConfig {
+                pre_roll_ms: 0,
+                min_speech_ms: 16,
+                max_speech_ms: 48,
+                ..VadConfig::default()
+            },
+        )
+        .unwrap();
+
+        let samples = vec![1_000_i16; 812];
+        let mid = seg.push_chunk(&make_chunk(&samples, 16_000, 1, 0)).unwrap();
+        assert!(mid.is_empty(), "512 samples < 768 max_speech_samples");
+
+        let flushed = seg.flush_eof().unwrap();
+        assert_eq!(flushed.len(), 2);
+        assert_eq!(flushed[0].segment_index, 0);
+        assert_eq!(flushed[0].samples_f32.len(), 768);
+        assert_eq!(flushed[1].segment_index, 1);
+        assert_eq!(flushed[1].samples_f32.len(), 44);
     }
 
     #[test]

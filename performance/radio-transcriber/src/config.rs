@@ -4,7 +4,23 @@ use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use anyhow::{bail, Context, Result};
+/// Error returned when resolving or validating [`Config`] from environment variables.
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    #[error("unsupported INGEST_MODE '{0}' (supported: file)")]
+    UnsupportedIngestMode(String),
+    #[error("invalid {key}: {reason}")]
+    InvalidEnvVar { key: &'static str, reason: String },
+    #[error(
+        "invalid SAMPLE_RATE: must be {required}, got {got} \
+         (FFmpeg resamples all inputs to 16,000 Hz, the rate required by Silero VAD and Whisper)"
+    )]
+    UnsupportedSampleRate { got: u32, required: u32 },
+    #[error(
+        "invalid VAD_MAX_SPEECH_MS: must be greater than VAD_MIN_SPEECH_MS ({max_ms} <= {min_ms})"
+    )]
+    MaxSpeechNotAboveMin { max_ms: u32, min_ms: u32 },
+}
 
 pub const DEFAULT_INGEST_MODE: &str = "file";
 pub const DEFAULT_AUDIO_FILE_PATH: &str = "samples/sample_dispatch.mp3";
@@ -38,12 +54,12 @@ pub enum IngestMode {
 }
 
 impl FromStr for IngestMode {
-    type Err = anyhow::Error;
+    type Err = ConfigError;
 
-    fn from_str(s: &str) -> Result<Self> {
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.trim().to_ascii_lowercase().as_str() {
             "file" => Ok(IngestMode::File),
-            other => bail!("unsupported INGEST_MODE '{other}' (supported: file)"),
+            other => Err(ConfigError::UnsupportedIngestMode(other.to_string())),
         }
     }
 }
@@ -93,7 +109,7 @@ impl Config {
     /// Build a [`Config`] using `lookup` to resolve environment variables.
     ///
     /// Empty values are treated as unset.
-    pub fn from_env<F>(lookup: F) -> Result<Self>
+    pub fn from_env<F>(lookup: F) -> Result<Self, ConfigError>
     where
         F: Fn(&str) -> Option<String>,
     {
@@ -108,7 +124,10 @@ impl Config {
         );
 
         let simulate_realtime = match get("SIMULATE_REALTIME") {
-            Some(raw) => parse_bool(&raw).context("invalid SIMULATE_REALTIME")?,
+            Some(raw) => parse_bool(&raw).map_err(|reason| ConfigError::InvalidEnvVar {
+                key: "SIMULATE_REALTIME",
+                reason,
+            })?,
             None => DEFAULT_SIMULATE_REALTIME,
         };
 
@@ -116,18 +135,24 @@ impl Config {
             PathBuf::from(get("SAMPLES_DIR").unwrap_or_else(|| DEFAULT_SAMPLES_DIR.to_string()));
 
         let sample_rate = match get("SAMPLE_RATE") {
-            Some(raw) => parse_positive_u32(&raw).context("invalid SAMPLE_RATE")?,
+            Some(raw) => parse_positive_u32(&raw).map_err(|reason| ConfigError::InvalidEnvVar {
+                key: "SAMPLE_RATE",
+                reason,
+            })?,
             None => DEFAULT_SAMPLE_RATE,
         };
         if sample_rate != REQUIRED_SAMPLE_RATE {
-            bail!(
-                "invalid SAMPLE_RATE: must be {REQUIRED_SAMPLE_RATE}, got {sample_rate} \
-                 (FFmpeg resamples all inputs to 16,000 Hz, the rate required by Silero VAD and Whisper)"
-            );
+            return Err(ConfigError::UnsupportedSampleRate {
+                got: sample_rate,
+                required: REQUIRED_SAMPLE_RATE,
+            });
         }
 
         let chunk_duration_ms = match get("CHUNK_DURATION_MS") {
-            Some(raw) => parse_positive_u32(&raw).context("invalid CHUNK_DURATION_MS")?,
+            Some(raw) => parse_positive_u32(&raw).map_err(|reason| ConfigError::InvalidEnvVar {
+                key: "CHUNK_DURATION_MS",
+                reason,
+            })?,
             None => DEFAULT_CHUNK_DURATION_MS,
         };
 
@@ -135,7 +160,10 @@ impl Config {
             PathBuf::from(get("MODELS_DIR").unwrap_or_else(|| DEFAULT_MODELS_DIR.to_string()));
 
         let auto_download_models = match get("AUTO_DOWNLOAD_MODELS") {
-            Some(raw) => parse_bool(&raw).context("invalid AUTO_DOWNLOAD_MODELS")?,
+            Some(raw) => parse_bool(&raw).map_err(|reason| ConfigError::InvalidEnvVar {
+                key: "AUTO_DOWNLOAD_MODELS",
+                reason,
+            })?,
             None => DEFAULT_AUTO_DOWNLOAD_MODELS,
         };
 
@@ -148,31 +176,48 @@ impl Config {
             .unwrap_or_else(|| models_dir.join(DEFAULT_WHISPER_MODEL_FILE));
 
         let whisper_threads = match get("WHISPER_THREADS") {
-            Some(raw) => parse_positive_u32(&raw).context("invalid WHISPER_THREADS")?,
+            Some(raw) => parse_positive_u32(&raw).map_err(|reason| ConfigError::InvalidEnvVar {
+                key: "WHISPER_THREADS",
+                reason,
+            })?,
             None => default_whisper_threads(),
         };
 
         let whisper_initial_prompt = get("WHISPER_INITIAL_PROMPT");
 
         let vad_threshold = match get("VAD_THRESHOLD") {
-            Some(raw) => parse_vad_threshold(&raw).context("invalid VAD_THRESHOLD")?,
+            Some(raw) => {
+                parse_vad_threshold(&raw).map_err(|reason| ConfigError::InvalidEnvVar {
+                    key: "VAD_THRESHOLD",
+                    reason,
+                })?
+            }
             None => DEFAULT_VAD_THRESHOLD,
         };
 
         let vad_pre_roll_ms = match get("VAD_PRE_ROLL_MS") {
-            Some(raw) => {
-                parse_u32_at_most(&raw, MAX_VAD_PRE_ROLL_MS).context("invalid VAD_PRE_ROLL_MS")?
-            }
+            Some(raw) => parse_u32_at_most(&raw, MAX_VAD_PRE_ROLL_MS).map_err(|reason| {
+                ConfigError::InvalidEnvVar {
+                    key: "VAD_PRE_ROLL_MS",
+                    reason,
+                }
+            })?,
             None => DEFAULT_VAD_PRE_ROLL_MS,
         };
 
         let vad_min_speech_ms = match get("VAD_MIN_SPEECH_MS") {
-            Some(raw) => parse_positive_u32(&raw).context("invalid VAD_MIN_SPEECH_MS")?,
+            Some(raw) => parse_positive_u32(&raw).map_err(|reason| ConfigError::InvalidEnvVar {
+                key: "VAD_MIN_SPEECH_MS",
+                reason,
+            })?,
             None => DEFAULT_VAD_MIN_SPEECH_MS,
         };
 
         let vad_silence_ms = match get("VAD_SILENCE_MS") {
-            Some(raw) => parse_positive_u32(&raw).context("invalid VAD_SILENCE_MS")?,
+            Some(raw) => parse_positive_u32(&raw).map_err(|reason| ConfigError::InvalidEnvVar {
+                key: "VAD_SILENCE_MS",
+                reason,
+            })?,
             None => DEFAULT_VAD_SILENCE_MS,
         };
 
@@ -180,18 +225,24 @@ impl Config {
             Some(raw) => parse_positive_u32(&raw)
                 .and_then(|v| {
                     if v > MAX_VAD_MAX_SPEECH_MS {
-                        bail!("expected a value <= {MAX_VAD_MAX_SPEECH_MS}, got {v}");
+                        Err(format!(
+                            "expected a value <= {MAX_VAD_MAX_SPEECH_MS}, got {v}"
+                        ))
+                    } else {
+                        Ok(v)
                     }
-                    Ok(v)
                 })
-                .context("invalid VAD_MAX_SPEECH_MS")?,
+                .map_err(|reason| ConfigError::InvalidEnvVar {
+                    key: "VAD_MAX_SPEECH_MS",
+                    reason,
+                })?,
             None => DEFAULT_VAD_MAX_SPEECH_MS,
         };
         if vad_max_speech_ms <= vad_min_speech_ms {
-            bail!(
-                "invalid VAD_MAX_SPEECH_MS: must be greater than VAD_MIN_SPEECH_MS \
-                 ({vad_max_speech_ms} <= {vad_min_speech_ms})"
-            );
+            return Err(ConfigError::MaxSpeechNotAboveMin {
+                max_ms: vad_max_speech_ms,
+                min_ms: vad_min_speech_ms,
+            });
         }
 
         Ok(Config {
@@ -223,43 +274,45 @@ fn default_whisper_threads() -> u32 {
         .min(MAX_DEFAULT_WHISPER_THREADS)
 }
 
-fn parse_bool(raw: &str) -> Result<bool> {
+fn parse_bool(raw: &str) -> Result<bool, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "true" | "1" | "yes" | "on" => Ok(true),
         "false" | "0" | "no" | "off" => Ok(false),
-        other => bail!("expected a boolean (true/false/1/0/yes/no), got '{other}'"),
+        other => Err(format!(
+            "expected a boolean (true/false/1/0/yes/no), got '{other}'"
+        )),
     }
 }
 
-fn parse_vad_threshold(raw: &str) -> Result<f32> {
+fn parse_vad_threshold(raw: &str) -> Result<f32, String> {
     let parsed = raw
         .trim()
         .parse::<f32>()
-        .with_context(|| format!("expected a number, got '{raw}'"))?;
+        .map_err(|_| format!("expected a number, got '{raw}'"))?;
     if !(parsed > 0.0 && parsed <= 1.0) {
-        bail!("expected a value in (0.0, 1.0], got {parsed}");
+        return Err(format!("expected a value in (0.0, 1.0], got {parsed}"));
     }
     Ok(parsed)
 }
 
-fn parse_u32_at_most(raw: &str, max: u32) -> Result<u32> {
+fn parse_u32_at_most(raw: &str, max: u32) -> Result<u32, String> {
     let parsed = raw
         .trim()
         .parse::<u32>()
-        .with_context(|| format!("expected a non-negative integer, got '{raw}'"))?;
+        .map_err(|_| format!("expected a non-negative integer, got '{raw}'"))?;
     if parsed > max {
-        bail!("expected a value in 0..={max}, got {parsed}");
+        return Err(format!("expected a value in 0..={max}, got {parsed}"));
     }
     Ok(parsed)
 }
 
-fn parse_positive_u32(raw: &str) -> Result<u32> {
+fn parse_positive_u32(raw: &str) -> Result<u32, String> {
     let parsed = raw
         .trim()
         .parse::<u32>()
-        .with_context(|| format!("expected a positive integer, got '{raw}'"))?;
+        .map_err(|_| format!("expected a positive integer, got '{raw}'"))?;
     if parsed == 0 {
-        bail!("expected a value greater than 0, got 0");
+        return Err("expected a value greater than 0, got 0".to_string());
     }
     Ok(parsed)
 }
