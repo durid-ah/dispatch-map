@@ -5,8 +5,29 @@ edition = "2021"
 description = "Ingests local dispatch radio audio files and prepares 16kHz PCM chunks via FFmpeg"
 publish = false
 
+[features]
+default = []
+# GPU-accelerated Whisper inference (off by default; CPU build is portable).
+metal = ["whisper-rs/metal"]
+cuda = ["whisper-rs/cuda"]
+
 [dependencies]
 anyhow = "1.0"
+futures-util = "0.3"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = [
+    "std",
+    "ndarray",
+    "tracing",
+    "download-binaries",
+    "copy-dylibs",
+    "tls-rustls",
+] }
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls",
+    "stream",
+] }
+sha2 = "0.10"
 tokio = { version = "1.38", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+whisper-rs = "0.16"
