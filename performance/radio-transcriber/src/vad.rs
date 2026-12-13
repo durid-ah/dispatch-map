@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use ort::environment::Environment;
 use ort::session::Session;
-use ort::value::Tensor;
+use ort::value::TensorRef;
 
 use crate::config::{
     Config, DEFAULT_VAD_MAX_SPEECH_MS, DEFAULT_VAD_MIN_SPEECH_MS, DEFAULT_VAD_PRE_ROLL_MS,
@@ -46,6 +46,8 @@ pub const VAD_FRAME_SAMPLES: usize = 512;
 /// Context prefix length prepended by Silero VAD v5 at 16 kHz (`4 ms`).
 pub const SILERO_CONTEXT_SAMPLES: usize = 64;
 const SILERO_STATE_LEN: usize = 2 * 128;
+const SILERO_INPUT_LEN: usize = SILERO_CONTEXT_SAMPLES + VAD_FRAME_SAMPLES;
+const SILERO_SAMPLE_RATE: [i64; 1] = [VAD_SAMPLE_RATE as i64];
 
 static ORT_ENV: OnceLock<std::result::Result<Environment, String>> = OnceLock::new();
 
@@ -64,8 +66,8 @@ fn ort_environment() -> Result<Environment, VadError> {
 /// In-process Silero VAD v5 neural speech scorer backed by `ort::session::Session`.
 pub struct SileroVadScorer {
     session: Session,
-    state: Vec<f32>,
-    context: [f32; SILERO_CONTEXT_SAMPLES],
+    state: [f32; SILERO_STATE_LEN],
+    input_buf: [f32; SILERO_INPUT_LEN],
 }
 
 impl SileroVadScorer {
@@ -84,28 +86,27 @@ impl SileroVadScorer {
 
         Ok(Self {
             session,
-            state: vec![0.0_f32; SILERO_STATE_LEN],
-            context: [0.0_f32; SILERO_CONTEXT_SAMPLES],
+            state: [0.0_f32; SILERO_STATE_LEN],
+            input_buf: [0.0_f32; SILERO_INPUT_LEN],
         })
     }
 }
 
 impl FrameSpeechScorer for SileroVadScorer {
     fn score_frame(&mut self, frame_512: &[f32; 512]) -> Result<f32, ScoreError> {
-        let mut input_samples = Vec::with_capacity(SILERO_CONTEXT_SAMPLES + VAD_FRAME_SAMPLES);
-        input_samples.extend_from_slice(&self.context);
-        input_samples.extend_from_slice(frame_512);
+        self.input_buf[SILERO_CONTEXT_SAMPLES..].copy_from_slice(frame_512);
 
-        let input_tensor = Tensor::from_array((
-            [1usize, SILERO_CONTEXT_SAMPLES + VAD_FRAME_SAMPLES],
-            input_samples,
-        ))
-        .map_err(|e| ScoreError::with_source("failed to build Silero VAD input tensor", e))?;
-        let state_tensor = Tensor::from_array(([2usize, 1, 128], self.state.clone()))
+        let input_tensor =
+            TensorRef::from_array_view(([1usize, SILERO_INPUT_LEN], self.input_buf.as_slice()))
+                .map_err(|e| {
+                    ScoreError::with_source("failed to build Silero VAD input tensor", e)
+                })?;
+        let state_tensor = TensorRef::from_array_view(([2usize, 1, 128], self.state.as_slice()))
             .map_err(|e| ScoreError::with_source("failed to build Silero VAD state tensor", e))?;
-        let sr_tensor = Tensor::from_array(((), vec![VAD_SAMPLE_RATE as i64])).map_err(|e| {
-            ScoreError::with_source("failed to build Silero VAD sample rate tensor", e)
-        })?;
+        let sr_tensor =
+            TensorRef::from_array_view(((), SILERO_SAMPLE_RATE.as_slice())).map_err(|e| {
+                ScoreError::with_source("failed to build Silero VAD sample rate tensor", e)
+            })?;
 
         let outputs = self
             .session
@@ -139,7 +140,7 @@ impl FrameSpeechScorer for SileroVadScorer {
             )));
         }
         self.state.copy_from_slice(next_state_data);
-        self.context
+        self.input_buf[..SILERO_CONTEXT_SAMPLES]
             .copy_from_slice(&frame_512[VAD_FRAME_SAMPLES - SILERO_CONTEXT_SAMPLES..]);
 
         Ok(prob)
@@ -147,7 +148,7 @@ impl FrameSpeechScorer for SileroVadScorer {
 
     fn reset(&mut self) {
         self.state.fill(0.0);
-        self.context.fill(0.0);
+        self.input_buf.fill(0.0);
     }
 }
 
