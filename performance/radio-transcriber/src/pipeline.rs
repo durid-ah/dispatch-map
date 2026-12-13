@@ -249,45 +249,50 @@ async fn run_transcription_worker<T: Transcriber + 'static>(
             }
         };
 
+        let feed_id = segment.feed_id.clone();
+        let segment_index = segment.segment_index;
+        let start_ms = segment.start_ms;
+        let end_ms = segment.end_ms;
+        let duration_ms = segment.duration_ms();
+
         let result = tokio::select! {
             biased;
             () = shutdown.cancelled() => {
                 info!(
-                    segment_index = segment.segment_index,
+                    segment_index,
                     "transcription worker aborting active utterance on shutdown signal"
                 );
                 stats.stopped_early = true;
                 break;
             }
-            res = transcriber.transcribe(&segment) => res,
+            res = transcriber.transcribe(segment) => res,
         };
 
         match result {
             Ok(output) if output.text.is_empty() => {
                 stats.segments_filtered += 1;
                 debug!(
-                    feed_id = %segment.feed_id,
-                    segment_index = segment.segment_index,
-                    start_ms = segment.start_ms,
-                    end_ms = segment.end_ms,
-                    duration_ms = segment.duration_ms(),
+                    feed_id = %feed_id,
+                    segment_index,
+                    start_ms,
+                    end_ms,
+                    duration_ms,
                     inference_ms = output.inference_ms,
                     "filtered empty or non-speech utterance"
                 );
             }
             Ok(output) => {
                 stats.transcripts_emitted += 1;
-                let duration_ms = segment.duration_ms();
                 let rtf = if duration_ms > 0 {
                     output.inference_ms as f64 / duration_ms as f64
                 } else {
                     0.0
                 };
                 info!(
-                    feed_id = %segment.feed_id,
-                    segment_index = segment.segment_index,
-                    start_ms = segment.start_ms,
-                    end_ms = segment.end_ms,
+                    feed_id = %feed_id,
+                    segment_index,
+                    start_ms,
+                    end_ms,
                     duration_ms,
                     inference_ms = output.inference_ms,
                     rtf = format_args!("{rtf:.3}"),
@@ -299,10 +304,10 @@ async fn run_transcription_worker<T: Transcriber + 'static>(
             Err(err) => {
                 stats.segments_failed += 1;
                 error!(
-                    feed_id = %segment.feed_id,
-                    segment_index = segment.segment_index,
-                    start_ms = segment.start_ms,
-                    end_ms = segment.end_ms,
+                    feed_id = %feed_id,
+                    segment_index,
+                    start_ms,
+                    end_ms,
                     error = %err,
                     "failed transcribing speech segment"
                 );

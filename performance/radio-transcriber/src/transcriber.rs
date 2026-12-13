@@ -201,7 +201,7 @@ pub mod mock {
     impl Transcriber for MockTranscriber {
         async fn transcribe(
             &self,
-            segment: &SpeechSegment,
+            segment: SpeechSegment,
         ) -> Result<TranscriptOutput, TranscribeError> {
             if !self.delay.is_zero() {
                 tokio::time::sleep(self.delay).await;
@@ -262,7 +262,7 @@ pub struct WhisperLocalTranscriber {
     ctx: Arc<WhisperContext>,
     state: Arc<Mutex<WhisperState>>,
     threads: i32,
-    initial_prompt: Option<String>,
+    initial_prompt: Option<Arc<str>>,
 }
 
 impl WhisperLocalTranscriber {
@@ -296,7 +296,7 @@ impl WhisperLocalTranscriber {
             ctx: Arc::new(ctx),
             state: Arc::new(Mutex::new(state)),
             threads,
-            initial_prompt: config.initial_prompt,
+            initial_prompt: config.initial_prompt.map(Arc::from),
         })
     }
 }
@@ -304,7 +304,7 @@ impl WhisperLocalTranscriber {
 impl Transcriber for WhisperLocalTranscriber {
     async fn transcribe(
         &self,
-        segment: &SpeechSegment,
+        segment: SpeechSegment,
     ) -> Result<TranscriptOutput, TranscribeError> {
         if segment.samples_f32.is_empty() {
             return Ok(TranscriptOutput {
@@ -316,7 +316,7 @@ impl Transcriber for WhisperLocalTranscriber {
 
         let ctx = Arc::clone(&self.ctx);
         let state_mutex = Arc::clone(&self.state);
-        let samples = segment.samples_f32.clone();
+        let samples = segment.samples_f32;
         let threads = self.threads;
         let initial_prompt = self.initial_prompt.clone();
 
@@ -486,7 +486,10 @@ mod tests {
             samples_f32: vec![0.0_f32; 16_000],
         };
 
-        let output = transcriber.transcribe(&silence_segment).await.unwrap();
+        let output = transcriber
+            .transcribe(silence_segment.clone())
+            .await
+            .unwrap();
         assert!(
             output.text.is_empty(),
             "expected silence to filter to empty text, got {:?}",
@@ -501,7 +504,7 @@ mod tests {
         })
         .unwrap();
         let prompted = prompted_transcriber
-            .transcribe(&silence_segment)
+            .transcribe(silence_segment)
             .await
             .unwrap();
         assert!((0.0..=1.0).contains(&prompted.avg_prob));

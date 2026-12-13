@@ -103,6 +103,6 @@ pub trait FrameSpeechScorer {
 pub trait Transcriber: Send + Sync {
     fn transcribe(
         &self,
-        segment: &SpeechSegment,
+        segment: SpeechSegment,
     ) -> impl Future<Output = Result<TranscriptOutput, TranscribeError>> + Send;
 }
