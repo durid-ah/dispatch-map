@@ -535,31 +535,37 @@ mod tests {
         assert_eq!(vad_cfg.silence_ms, 500);
         assert_eq!(vad_cfg.max_speech_ms, 28_000);
 
-        assert!(VadSegmenter::new(
-            ScriptedScorer::constant(0.0),
-            VadConfig {
-                sample_rate: 8_000,
-                ..VadConfig::default()
-            }
-        )
-        .is_err());
-        assert!(VadSegmenter::new(
-            ScriptedScorer::constant(0.0),
-            VadConfig {
-                threshold: 0.0,
-                ..VadConfig::default()
-            }
-        )
-        .is_err());
-        assert!(VadSegmenter::new(
-            ScriptedScorer::constant(0.0),
-            VadConfig {
-                min_speech_ms: 500,
-                max_speech_ms: 500,
-                ..VadConfig::default()
-            }
-        )
-        .is_err());
+        assert!(
+            VadSegmenter::new(
+                ScriptedScorer::constant(0.0),
+                VadConfig {
+                    sample_rate: 8_000,
+                    ..VadConfig::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            VadSegmenter::new(
+                ScriptedScorer::constant(0.0),
+                VadConfig {
+                    threshold: 0.0,
+                    ..VadConfig::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            VadSegmenter::new(
+                ScriptedScorer::constant(0.0),
+                VadConfig {
+                    min_speech_ms: 500,
+                    max_speech_ms: 500,
+                    ..VadConfig::default()
+                }
+            )
+            .is_err()
+        );
 
         let mut seg =
             VadSegmenter::new(ScriptedScorer::constant(0.0), VadConfig::default()).unwrap();

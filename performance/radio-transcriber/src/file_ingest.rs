@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::mpsc;
-use tokio::time::{sleep, Instant};
+use tokio::time::{Instant, sleep};
 use tracing::{debug, info};
 
 use crate::config::{
@@ -384,7 +384,7 @@ async fn read_pcm_chunk<R: AsyncRead + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{write_synthetic_wav, TestDir};
+    use crate::test_support::{TestDir, write_synthetic_wav};
 
     #[tokio::test]
     async fn rejects_invalid_config_and_paths() {

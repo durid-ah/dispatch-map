@@ -362,10 +362,10 @@ impl Transcriber for WhisperLocalTranscriber {
                 raw_text.push_str(&text);
 
                 for token_idx in 0..seg.n_tokens() {
-                    if let Some(token) = seg.get_token(token_idx) {
-                        if token.token_id() < eot_id {
-                            token_probs.push(token.token_probability());
-                        }
+                    if let Some(token) = seg.get_token(token_idx)
+                        && token.token_id() < eot_id
+                    {
+                        token_probs.push(token.token_probability());
                     }
                 }
             }

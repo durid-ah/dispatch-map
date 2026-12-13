@@ -325,7 +325,7 @@ mod tests {
 
     use super::*;
     use crate::file_ingest::FileIngestConfig;
-    use crate::test_support::{write_synthetic_wav, ScriptedScorer, TestDir};
+    use crate::test_support::{ScriptedScorer, TestDir, write_synthetic_wav};
     use crate::transcriber::mock::{MockResponse, MockTranscriber};
     use crate::types::TranscriptOutput;
     use crate::vad::VadConfig;
