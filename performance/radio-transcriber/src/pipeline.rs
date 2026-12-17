@@ -80,7 +80,9 @@ where
     S: FrameSpeechScorer + Send + 'static,
     T: Transcriber + 'static,
 {
+    // audio source to vad
     let (audio_tx, audio_rx) = mpsc::channel::<AudioChunk>(AUDIO_CHANNEL_CAPACITY);
+    // vad to transcriber
     let (segment_tx, segment_rx) = mpsc::channel::<SpeechSegment>(SEGMENT_CHANNEL_CAPACITY);
 
     let vad_handle = tokio::spawn(run_vad_worker(
