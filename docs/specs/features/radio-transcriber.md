@@ -1,96 +1,110 @@
 ---
 feature: radio-transcriber
-title: Radio Transcriber Local Audio Ingestion
+title: Radio Transcriber VAD & Whisper Pipeline
 status: experimental
 packages:
   - performance/radio-transcriber
 source_files:
   - performance/Cargo.toml
+  - performance/Cargo.lock
   - performance/radio-transcriber/Cargo.toml
   - performance/radio-transcriber/Dockerfile
+  - performance/radio-transcriber/models/README.md
+  - performance/radio-transcriber/src/lib.rs
   - performance/radio-transcriber/src/main.rs
   - performance/radio-transcriber/src/config.rs
   - performance/radio-transcriber/src/file_ingest.rs
+  - performance/radio-transcriber/src/types.rs
+  - performance/radio-transcriber/src/models.rs
+  - performance/radio-transcriber/src/pipeline.rs
+  - performance/radio-transcriber/src/test_support.rs
+  - performance/radio-transcriber/src/vad.rs
+  - performance/radio-transcriber/src/transcriber.rs
+  - scripts/fetch_transcriber_models.sh
+  - run-dev.sh
 tests:
   - performance/radio-transcriber/src/config.rs
   - performance/radio-transcriber/src/file_ingest.rs
   - performance/radio-transcriber/src/main.rs
+  - performance/radio-transcriber/src/models.rs
+  - performance/radio-transcriber/src/pipeline.rs
+  - performance/radio-transcriber/src/transcriber.rs
+  - performance/radio-transcriber/src/vad.rs
 ---
 
-# Radio Transcriber Local Audio Ingestion
+# Radio Transcriber VAD & Whisper Pipeline
 
 ## 1. Overview
 
-`radio-transcriber` is a Rust service and a member of the `performance/` Cargo workspace. It ingests pre-recorded dispatch radio audio (`.mp3`, `.wav`, `.m4a`, or any format supported by FFmpeg) from a local samples directory, spawns an asynchronous `ffmpeg` child process to decode and resample the stream into standardized 16-bit signed little-endian mono linear PCM (`s16le`, default `16,000 Hz`), and streams fixed-duration `AudioChunk` payloads (`100ms` / `3,200 bytes` by default) over a bounded `tokio::sync::mpsc` channel to an asynchronous consumer worker with optional real-time pacing.
+`radio-transcriber` is a standalone Rust service that transcribes push-to-talk dispatch radio audio in three async stages: FFmpeg ingestion → Silero VAD segmentation → local Whisper STT. It emits transcripts as `tracing` logs and has no database or API dependency.
 
 ## 2. Requirements & Behavior
 
-- Startup and pipeline sequence in `src/main.rs`:
-  1. Initializes `tracing_subscriber` with `RUST_LOG` (default `info`).
-  2. Builds `Config` from environment variables and logs the resolved values (`INGEST_MODE`, `AUDIO_FILE_PATH`, `SAMPLE_RATE`, `CHUNK_DURATION_MS`, `SIMULATE_REALTIME`, `SAMPLES_DIR`).
-  3. Runs `verify_samples_dir()`. It requires `SAMPLES_DIR` to exist, be a directory, and be readable, and logs sorted entry names. Any failure aborts startup with a non-zero exit.
-  4. Runs `verify_ffmpeg()`, which executes `ffmpeg -version` and logs the first output line. A missing binary or non-zero exit aborts startup.
-  5. Instantiates `FileAudioIngester` from `FileIngestConfig`, opens a bounded `mpsc::channel::<AudioChunk>(32)`, and spawns an asynchronous consumer worker task along with a `Ctrl+C` / `SIGTERM` signal watcher.
-  6. Executes `FileAudioIngester::run(tx)` to stream PCM chunks to the consumer. On clean EOF, the consumer drains remaining buffered chunks, logs final totals, and the process exits `0`. On `Ctrl+C` / `SIGTERM`, the consumer drops `rx`, triggering immediate termination and reaping of `ffmpeg`, and the process exits `0`.
-- Local file ingestion and PCM transcoding in `src/file_ingest.rs`:
-  - Computes chunk size as `sample_rate * channels * 2 * chunk_duration_ms / 1_000` bytes (`3,200` bytes at `16,000 Hz`, 1 channel, `100ms`).
-  - Checks that `file_path` exists and is a regular file before spawning `ffmpeg`.
-  - Spawns `ffmpeg -nostdin -i <file_path> -ac <channels> -ar <sample_rate> -f s16le -loglevel error pipe:1` with `stdin` set to null, `stdout`/`stderr` piped, and `kill_on_drop(true)`.
-  - Drains `stderr` concurrently in a background task so pipe buffers never stall `ffmpeg` while preserving diagnostic messages on failure.
-  - Reads exact `chunk_byte_size()` slices from `stdout`; emits any trailing partial chunk (`0 < len < chunk_byte_size`) at EOF so tail audio is preserved.
-  - When `simulate_realtime` is `true`, sleeps for the remaining chunk interval between emissions using `tokio::time::sleep` while listening for `tx.closed()` for immediate shutdown. When `false`, emits chunks at full batch speed.
-  - Cleanly kills and reaps (`child.kill().await` + `child.wait().await`) the `ffmpeg` child process whenever the receiver channel closes early.
-- Relative paths resolve against the process working directory:
-  - `/app` in the container, so `samples/...` resolves to the mounted `/app/samples`.
-  - `performance/radio-transcriber` with `./run-dev.sh transcriber`.
+- **Startup pre-flight** (fails fast, non-zero exit): validate config → verify samples dir is readable → verify `ffmpeg` → `ensure_model_file` for VAD and Whisper models → load models, all before spawning `ffmpeg`.
+- **Pipeline**: ingester → bounded channel → VAD worker → bounded channel → STT worker. Bounded channels provide backpressure; no audio is dropped.
+- **Ingestion**: FFmpeg decodes any supported file to 16 kHz mono `s16le` PCM in `CHUNK_DURATION_MS` chunks, optionally paced in real time.
+- **VAD segmentation** (Silero v5, 512-sample / 32ms frames):
+  - 300ms pre-roll, hysteresis (enter at `VAD_THRESHOLD`, exit at `max(VAD_THRESHOLD - 0.15, 0.1)`), 500ms silence hangover.
+  - Utterances <250ms are discarded as squelch clicks.
+  - Utterances are force-split at 28s with no dropped samples, keeping them under Whisper's 30s window.
+  - Timestamps derive from cumulative sample counts, so they are deterministic.
+- **STT**: Whisper runs sequentially in `spawn_blocking` with greedy, English-only, context-free decoding (temperature 0, optional `WHISPER_INITIAL_PROMPT`). GPU is used only under the `metal`/`cuda` Cargo features.
+  - Non-speech artifacts (`[BLANK_AUDIO]`, `(static)`, pure bracketed tags, bare punctuation) are filtered out.
+  - Each non-empty transcript is logged at `info!` with timing, real-time factor, mean token probability, and text.
+- **Shutdown**:
+  - Clean EOF: the VAD worker flushes any partial frame and open utterance, STT drains queued segments, final counters are logged, exit `0`.
+  - `Ctrl+C`/`SIGTERM`: workers cancel immediately without waiting on pending STT; `ffmpeg` is killed and reaped; exit `0`.
+- **Model provisioning**: a built-in manifest pins `silero_vad.onnx` (v5.1.2), `ggml-base.en-q5_1.bin`, and `ggml-small.en-q5_1.bin` with SHA-256 digests. Missing manifest models auto-download (when enabled) via an atomic `.part.<pid>` rename. Custom models only need to be non-empty files. Weights are git-ignored.
 
 ## 3. Interfaces & Contracts
 
 - **Environment variables** (`src/config.rs`; empty values count as unset):
 
-  | Variable | Default | Accepted values |
+  | Variable | Default | Constraint |
   |---|---|---|
-  | `INGEST_MODE` | `file` | `file` (case-insensitive) |
-  | `AUDIO_FILE_PATH` | `samples/sample_dispatch.mp3` | Any regular file path |
-  | `SIMULATE_REALTIME` | `true` | `true/false/1/0/yes/no/on/off` |
-  | `SAMPLE_RATE` | `16000` | Positive integer (`u32 > 0`) |
-  | `CHUNK_DURATION_MS` | `100` | Positive integer (`u32 > 0`) |
-  | `SAMPLES_DIR` | `samples` | Any directory path |
-  | `RUST_LOG` | `info` | `tracing-subscriber` `EnvFilter` syntax |
+  | `INGEST_MODE` | `file` | `file` only |
+  | `AUDIO_FILE_PATH` | `samples/sample_dispatch.mp3` | |
+  | `SIMULATE_REALTIME` | `true` | boolean |
+  | `SAMPLE_RATE` | `16000` | must be `16000` |
+  | `CHUNK_DURATION_MS` | `100` | > 0 |
+  | `SAMPLES_DIR` | `samples` | |
+  | `MODELS_DIR` | `models` | |
+  | `AUTO_DOWNLOAD_MODELS` | `true` | boolean |
+  | `VAD_MODEL_PATH` | `<MODELS_DIR>/silero_vad.onnx` | |
+  | `WHISPER_MODEL_PATH` | `<MODELS_DIR>/ggml-base.en-q5_1.bin` | |
+  | `WHISPER_THREADS` | `min(cores, 4)` | > 0 |
+  | `WHISPER_INITIAL_PROMPT` | unset | |
+  | `VAD_THRESHOLD` | `0.5` | `(0.0, 1.0]` |
+  | `VAD_PRE_ROLL_MS` | `300` | `0..=2000` |
+  | `VAD_MIN_SPEECH_MS` | `250` | > 0 |
+  | `VAD_SILENCE_MS` | `500` | > 0 |
+  | `VAD_MAX_SPEECH_MS` | `28000` | `(VAD_MIN_SPEECH_MS, 29500]` |
+  | `RUST_LOG` | `info` | `EnvFilter` syntax |
 
-- **Internal Rust Payload Contract** (`src/file_ingest.rs`):
-  - `FileIngestConfig { file_path: PathBuf, sample_rate: u32, channels: u16, chunk_duration_ms: u32, simulate_realtime: bool }` (implements `Default` and `From<&Config>`).
-  - `AudioChunk { feed_id: String, source_path: PathBuf, pcm_bytes: Vec<u8>, sample_rate: u32, channels: u16, sequence: u64 }`.
-  - `IngestStats { chunks_sent: u64, bytes_sent: u64, stopped_early: bool }`.
-  - `FileAudioIngester::new(config)`, `FileAudioIngester::chunk_byte_size(&self) -> usize`, and `FileAudioIngester::run(&self, tx: mpsc::Sender<AudioChunk>) -> Result<IngestStats>`.
-- **Container**: `performance/radio-transcriber/Dockerfile` is built from the repository root.
-  - Builder stage: `rust:1-slim-bookworm`, running `cargo build --release --locked -p radio-transcriber`.
-  - Runtime stage: `debian:bookworm-slim` with `ffmpeg` and `ca-certificates`, `WORKDIR /app`, `CMD ["radio-transcriber"]`.
-- **Docker Compose** (`docker-compose.yml`): the `radio-transcriber` service passes the variables above, mounts `./performance/radio-transcriber/samples:/app/samples:ro`, and uses `restart: "no"` so finite sample runs do not loop continuously after EOF.
-- **Developer CLI**: `./run-dev.sh transcriber` (alias `radio-transcriber`) runs `cargo run` inside `performance/radio-transcriber`.
-- **Database / API**: none. The service doesn't touch PostgreSQL or the FastAPI contracts (see [architecture.md](../architecture.md)).
+  Booleans accept `true/false/1/0/yes/no/on/off`.
+- **Extension seams** (`src/types.rs`): `FrameSpeechScorer` (VAD) and `Transcriber` (STT) traits let alternative backends and mocks plug in.
+- **Container**: Compose mounts `samples` read-only and `models` read-write, with `restart: "no"`.
+- **CLI**: `./run-dev.sh transcriber` (run) and `./run-dev.sh transcriber:models [model...|all]` (fetch + verify weights).
+- **Database / API**: none (see [architecture.md](../architecture.md)).
 
 ## 4. Edge Cases & Failure Modes
 
 | Scenario | System Behavior | Expected Outcome / UX |
 |---|---|---|
-| `INGEST_MODE` is not `file` | `Config::from_env` returns `unsupported INGEST_MODE` | Process exits non-zero with the error logged |
-| `SIMULATE_REALTIME` is not a recognized boolean | `Config::from_env` returns `invalid SIMULATE_REALTIME` | Process exits non-zero |
-| `SAMPLE_RATE` or `CHUNK_DURATION_MS` is `0` or non-numeric | `Config::from_env` returns an invalid value error | Process exits non-zero |
-| Samples directory is missing, unreadable, or a file | `verify_samples_dir` fails | Process exits non-zero; fix the volume mount or `SAMPLES_DIR` |
-| `ffmpeg` is not installed or not on `PATH` | `verify_ffmpeg` fails | Process exits non-zero; use the runtime image or install ffmpeg locally |
-| `AUDIO_FILE_PATH` does not exist or is a directory | `FileAudioIngester::run` fails pre-flight metadata check before spawning `ffmpeg` | Process exits non-zero with a clear path error |
-| Audio file is corrupted or unsupported by FFmpeg | `ffmpeg` exits non-zero; stderr is collected and returned in the error | Process exits non-zero with FFmpeg status and stderr diagnostics |
-| Audio duration is not an exact multiple of `CHUNK_DURATION_MS` | Final trailing bytes (`0 < len < chunk_byte_size`) are emitted as the last `AudioChunk` before clean EOF | No tail audio is dropped; process exits `0` |
-| Consumer channel closes early or `Ctrl+C`/`SIGTERM` is received | `tx.closed()` / `SendError` breaks the read/sleep loop; `ffmpeg` is killed and reaped via `child.kill()` + `child.wait()` | Clean shutdown with exit `0` and zero orphaned `ffmpeg` processes |
+| Invalid env var | `Config::from_env` returns a descriptive error | Non-zero exit before touching files/models |
+| Samples dir or `ffmpeg` missing/unreadable | Pre-flight fails | Non-zero exit |
+| Cached manifest model checksum mismatch | Fails with a corruption diagnostic | Corrupt weights are never loaded |
+| Model missing and auto-download off (or custom path missing) | Fails, pointing to `transcriber:models` / env vars | Clean non-zero exit |
+| Download interrupted or checksum mismatch | `.part` file deleted, never renamed | No corrupt models on disk |
+| Audio file missing/invalid | Ingester fails with `ffmpeg` stderr | Non-zero exit with diagnostics |
+| Squelch click <250ms / pause <500ms | Click discarded; pause bridged | Fewer hallucinations and fragmented addresses |
+| Transmission >28s | Force-split, no dropped samples | Stays under Whisper's 30s limit |
+| EOF mid-utterance | Remainder zero-padded and finalized; STT drains | Tail speech is transcribed |
+| Whisper emits non-speech artifact | Filtered, counted in `segments_filtered` | No spurious transcripts |
+| Single STT call fails | Logged at `error!`, counted, worker continues | One bad segment never aborts the stream |
+| `Ctrl+C`/`SIGTERM` | Workers cancel; `ffmpeg` killed and reaped | Prompt exit `0`, no orphan processes |
 
 ## 5. Verification
 
-- **Automated Tests**:
-  - `src/config.rs`: defaults, empty-value fallback, overrides, boolean parsing, invalid mode/boolean/`SAMPLE_RATE`/`CHUNK_DURATION_MS` rejection.
-  - `src/file_ingest.rs`: default config, chunk byte size calculations (8kHz, 16kHz, 48kHz, mono/stereo, varying chunk durations), zero-value config rejection, missing-file and directory errors, 44.1kHz-stereo-to-16kHz-mono resampling & clean EOF detection, trailing partial chunk emission at EOF, `simulate_realtime` pacing timing, early receiver-close termination without hanging, and corrupted-file error reporting.
-  - `src/main.rs`: samples directory listing, missing directory, and file-instead-of-directory errors.
-  - Run `cargo test --manifest-path performance/radio-transcriber/Cargo.toml` and `cargo clippy --manifest-path performance/radio-transcriber/Cargo.toml --all-targets -- -D warnings`.
-- **Manual Checks**:
-  - Generate a local sample (e.g., `ffmpeg -f lavfi -i sine=frequency=440:duration=2 -q:a 2 performance/radio-transcriber/samples/sample_dispatch.mp3`) and run `SIMULATE_REALTIME=false ./run-dev.sh transcriber` and `SIMULATE_REALTIME=true ./run-dev.sh transcriber` to verify 3,200-byte chunk streaming, ~100ms real-time pacing, and clean EOF exit.
-  - Interrupt a longer run with `Ctrl+C` and confirm no `ffmpeg` child process remains (`pgrep -fl ffmpeg`).
+- **Offline**: `cargo test --manifest-path performance/radio-transcriber/Cargo.toml`, `cargo clippy --manifest-path performance/radio-transcriber/Cargo.toml --all-targets -- -D warnings`, `cargo fmt --manifest-path performance/radio-transcriber/Cargo.toml -- --check`, `./run-dev.sh spec:verify`.
+- **Real models**: `./run-dev.sh transcriber:models`, then `cargo test --manifest-path performance/radio-transcriber/Cargo.toml -- --ignored`.

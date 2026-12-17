@@ -9,6 +9,7 @@ This repository enforces **Living Spec-Driven Development** across `packages/api
    - **Modifying an existing capability**: Find the owning spec in `docs/specs/README.md` (Feature Catalog) or by matching `source_files` across `docs/specs/features/*.md`. Read it before editing code, and update that spec **in place** in the same branch/change so requirements, interfaces, edge cases, `source_files`, and `tests` accurately describe the updated steady state in present tense.
    - **Adding a new capability**: Create `docs/specs/features/<kebab-slug>.md` (no numeric prefixes like `001-`) from `docs/specs/templates/feature_spec_template.md`, register it in the Feature Catalog in `docs/specs/README.md`, and keep `source_files`/`tests` exact.
    - **Retiring a capability**: Delete its `docs/specs/features/<slug>.md` file and remove its row from `docs/specs/README.md` (do not create `"retire-*"` spec files).
+   - **Keep specs concise**: Document behavior, invariants, contracts (routes, status codes, schema names, env vars, intervals), failure modes, and the rationale for non-obvious values. Do not restate signatures, fields, exported-symbol lists, implementation trivia, or per-test descriptions; `source_files` and `tests` point to those. State each fact once. Aim for under 800 words; `spec:check` warns above that.
    - **Shared architecture & schema changes**: Update `docs/specs/architecture.md` whenever database tables, system topology, contract sync, or SPA hosting change.
 
 2. **Backend is the Source of Truth for API Contracts**:

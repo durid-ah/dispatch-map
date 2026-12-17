@@ -1,25 +1,21 @@
-//! radio-transcriber: local-file audio ingestion service.
-//!
-//! On startup the service resolves its configuration from the environment,
-//! verifies access to the samples directory and the `ffmpeg` binary, and runs
-//! the local audio file ingestion pipeline streaming PCM chunks over an MPSC
-//! channel to an asynchronous consumer worker.
-
-mod config;
-mod file_ingest;
+//! radio-transcriber: thin binary entry point for the 3-stage local-file
+//! audio ingestion, Silero VAD, and embedded Whisper transcription service.
 
 use std::path::Path;
+use std::sync::Arc;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use tokio::process::Command;
-use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
-use crate::config::Config;
-use crate::file_ingest::{AudioChunk, FileAudioIngester, FileIngestConfig};
-
-const CHANNEL_CAPACITY: usize = 32;
+use radio_transcriber::config::Config;
+use radio_transcriber::file_ingest::{FileAudioIngester, FileIngestConfig};
+use radio_transcriber::models::ensure_model_file;
+use radio_transcriber::pipeline::run_pipeline;
+use radio_transcriber::transcriber::{WhisperConfig, WhisperLocalTranscriber};
+use radio_transcriber::vad::{SileroVadScorer, VadConfig, VadSegmenter};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -37,6 +33,20 @@ async fn main() -> Result<()> {
         samples_dir = %cfg.samples_dir.display(),
         "radio-transcriber starting"
     );
+    info!(
+        models_dir = %cfg.models_dir.display(),
+        auto_download_models = cfg.auto_download_models,
+        vad_model_path = %cfg.vad_model_path.display(),
+        whisper_model_path = %cfg.whisper_model_path.display(),
+        whisper_threads = cfg.whisper_threads,
+        whisper_initial_prompt = cfg.whisper_initial_prompt.is_some(),
+        vad_threshold = cfg.vad_threshold,
+        vad_pre_roll_ms = cfg.vad_pre_roll_ms,
+        vad_min_speech_ms = cfg.vad_min_speech_ms,
+        vad_silence_ms = cfg.vad_silence_ms,
+        vad_max_speech_ms = cfg.vad_max_speech_ms,
+        "speech pipeline configuration"
+    );
 
     let entries = verify_samples_dir(&cfg.samples_dir).await?;
     info!(
@@ -49,91 +59,40 @@ async fn main() -> Result<()> {
     let ffmpeg_version = verify_ffmpeg().await?;
     info!(version = %ffmpeg_version, "ffmpeg is available");
 
-    let ingest_cfg = FileIngestConfig::from(&cfg);
-    let ingester = FileAudioIngester::new(ingest_cfg);
+    ensure_model_file(&cfg.vad_model_path, cfg.auto_download_models).await?;
+    ensure_model_file(&cfg.whisper_model_path, cfg.auto_download_models).await?;
 
-    let (tx, rx) = mpsc::channel::<AudioChunk>(CHANNEL_CAPACITY);
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let vad_scorer = SileroVadScorer::new(&cfg.vad_model_path)?;
+    let segmenter = VadSegmenter::new(vad_scorer, VadConfig::from(&cfg))?;
+    let transcriber = Arc::new(WhisperLocalTranscriber::new(WhisperConfig::from(&cfg))?);
+    let ingester = FileAudioIngester::new(FileIngestConfig::from(&cfg));
 
+    let shutdown = CancellationToken::new();
+    let signal_token = shutdown.clone();
     let signal_handle = tokio::spawn(async move {
         shutdown_signal().await;
-        info!("shutdown signal received; stopping ingestion pipeline");
-        let _ = shutdown_tx.send(true);
+        info!("shutdown signal received; stopping transcription pipeline");
+        signal_token.cancel();
     });
 
-    let consumer_handle = tokio::spawn(run_consumer(rx, shutdown_rx));
-
-    let ingest_result = ingester.run(tx).await;
+    let pipeline_result = run_pipeline(ingester, segmenter, transcriber, shutdown).await;
     signal_handle.abort();
 
-    let (chunks_consumed, bytes_consumed) = consumer_handle
-        .await
-        .context("audio consumer task panicked")?;
-
-    let stats = ingest_result?;
+    let stats = pipeline_result?;
     info!(
         chunks_sent = stats.chunks_sent,
         bytes_sent = stats.bytes_sent,
-        chunks_consumed,
-        bytes_consumed,
+        chunks_consumed = stats.chunks_consumed,
+        bytes_consumed = stats.bytes_consumed,
+        speech_segments = stats.speech_segments,
+        speech_duration_ms = stats.speech_duration_ms,
+        transcripts_emitted = stats.transcripts_emitted,
+        segments_filtered = stats.segments_filtered,
+        segments_failed = stats.segments_failed,
         stopped_early = stats.stopped_early,
         "radio-transcriber finished"
     );
     Ok(())
-}
-
-/// Pulls [`AudioChunk`] items from the MPSC channel until the sender finishes
-/// or a shutdown signal is received. Dropping `rx` signals the ingester to
-/// terminate its `ffmpeg` subprocess cleanly.
-async fn run_consumer(
-    mut rx: mpsc::Receiver<AudioChunk>,
-    mut shutdown_rx: watch::Receiver<bool>,
-) -> (u64, u64) {
-    let mut chunks_consumed: u64 = 0;
-    let mut bytes_consumed: u64 = 0;
-
-    loop {
-        tokio::select! {
-            biased;
-            changed = shutdown_rx.changed() => {
-                if changed.is_err() || *shutdown_rx.borrow() {
-                    info!(
-                        chunks_consumed,
-                        bytes_consumed,
-                        "consumer stopping on shutdown signal"
-                    );
-                    break;
-                }
-            }
-            maybe_chunk = rx.recv() => {
-                match maybe_chunk {
-                    Some(chunk) => {
-                        chunks_consumed += 1;
-                        bytes_consumed += chunk.pcm_bytes.len() as u64;
-                        info!(
-                            feed_id = %chunk.feed_id,
-                            sequence = chunk.sequence,
-                            bytes = chunk.pcm_bytes.len(),
-                            sample_rate = chunk.sample_rate,
-                            channels = chunk.channels,
-                            "received PCM audio chunk"
-                        );
-                    }
-                    None => {
-                        info!(
-                            chunks_consumed,
-                            bytes_consumed,
-                            "audio channel closed; consumer finished"
-                        );
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    drop(rx);
-    (chunks_consumed, bytes_consumed)
 }
 
 /// Ensure `dir` exists, is a directory, and is readable. Returns sorted entry names.
@@ -203,47 +162,36 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
-    fn temp_dir(name: &str) -> PathBuf {
+    #[tokio::test]
+    async fn verify_samples_dir_lists_entries_and_rejects_invalid_paths() {
         let dir = std::env::temp_dir().join(format!(
-            "radio-transcriber-test-{}-{}",
-            name,
+            "radio-transcriber-samples-test-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[tokio::test]
-    async fn verify_samples_dir_lists_entries() {
-        let dir = temp_dir("list");
+        let file = dir.join("not-a-dir.txt");
         std::fs::write(dir.join("b.wav"), b"").unwrap();
         std::fs::write(dir.join("a.mp3"), b"").unwrap();
+        std::fs::write(&file, b"").unwrap();
 
         let entries = verify_samples_dir(&dir).await.unwrap();
-        assert_eq!(entries, vec!["a.mp3".to_string(), "b.wav".to_string()]);
-
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn verify_samples_dir_missing_errors() {
-        let dir = std::env::temp_dir().join("radio-transcriber-test-definitely-missing");
-        let _ = std::fs::remove_dir_all(&dir);
-        let err = verify_samples_dir(&dir).await.unwrap_err();
-        assert!(err.to_string().contains("not accessible"));
-    }
-
-    #[tokio::test]
-    async fn verify_samples_dir_rejects_file() {
-        let dir = temp_dir("file");
-        let file = dir.join("not-a-dir.txt");
-        std::fs::write(&file, b"").unwrap();
+        assert_eq!(
+            entries,
+            vec![
+                "a.mp3".to_string(),
+                "b.wav".to_string(),
+                "not-a-dir.txt".to_string()
+            ]
+        );
 
         let err = verify_samples_dir(&file).await.unwrap_err();
         assert!(err.to_string().contains("not a directory"));
+
+        let missing = dir.join("missing");
+        let err = verify_samples_dir(&missing).await.unwrap_err();
+        assert!(err.to_string().contains("not accessible"));
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

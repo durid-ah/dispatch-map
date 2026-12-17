@@ -179,6 +179,25 @@ def _resolve_repo_path(root_resolved: Path, raw_path: str) -> Path:
     return resolved
 
 
+SPEC_WORD_BUDGET = 800
+_FRONTMATTER_BLOCK_RE = re.compile(r"\A---\s*\n.*?\n---\s*\n", re.DOTALL)
+
+
+def verbosity_warnings(root: Path, budget: int = SPEC_WORD_BUDGET) -> list[str]:
+    """Return non-fatal warnings for feature specs whose body exceeds `budget` words."""
+    warnings: list[str] = []
+    features_dir = root / "docs" / "specs" / "features"
+    for spec_path in sorted(features_dir.glob("*.md")):
+        body = _FRONTMATTER_BLOCK_RE.sub("", spec_path.read_text(encoding="utf-8"), count=1)
+        words = len(body.split())
+        if words > budget:
+            warnings.append(
+                f"{spec_path.relative_to(root).as_posix()}: body is {words} words "
+                f"(budget {budget}); consider trimming implementation detail"
+            )
+    return warnings
+
+
 def validate_repo(root: Path) -> list[str]:
     """Run all living specification checks against `root` and return error messages."""
     errors: list[str] = []
@@ -367,6 +386,8 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
 
     errors = validate_repo(root)
+    for warning in verbosity_warnings(root):
+        print(f"WARNING: {warning}", file=sys.stderr)
     if errors:
         for err in errors:
             print(f"ERROR: {err}", file=sys.stderr)

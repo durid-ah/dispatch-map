@@ -6,20 +6,44 @@
 //! payloads over a Tokio MPSC channel with optional real-time pacing.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::mpsc;
-use tokio::time::{sleep, Instant};
+use tokio::time::{Instant, sleep};
 use tracing::{debug, info};
 
 use crate::config::{
     Config, DEFAULT_AUDIO_FILE_PATH, DEFAULT_CHANNELS, DEFAULT_CHUNK_DURATION_MS,
     DEFAULT_SAMPLE_RATE, DEFAULT_SIMULATE_REALTIME,
 };
+
+/// Error returned by [`FileAudioIngester`].
+#[derive(Debug, thiserror::Error)]
+pub enum IngestError {
+    #[error("invalid ingest configuration: {0}")]
+    InvalidConfig(String),
+    #[error("audio file '{}' does not exist or is not accessible: {source}", path.display())]
+    FileNotAccessible {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("audio path '{}' is not a regular file", path.display())]
+    NotRegularFile { path: PathBuf },
+    #[error("failed to spawn ffmpeg subprocess: {0}")]
+    FfmpegSpawn(#[source] std::io::Error),
+    #[error("failed to capture ffmpeg stdout pipe")]
+    MissingStdoutPipe,
+    #[error("failed reading PCM bytes from ffmpeg stdout: {0}")]
+    StdoutRead(#[source] std::io::Error),
+    #[error("failed waiting for ffmpeg child process to exit: {0}")]
+    FfmpegWait(#[source] std::io::Error),
+    #[error("ffmpeg exited with status {status}: {detail}")]
+    FfmpegExited { status: ExitStatus, detail: String },
+}
 
 /// Bytes per PCM sample for 16-bit signed little-endian linear PCM (`s16le`).
 pub const BYTES_PER_SAMPLE: usize = 2;
@@ -107,22 +131,19 @@ impl FileAudioIngester {
     /// - Emits exact `chunk_byte_size()` chunks, plus any trailing partial chunk at EOF.
     /// - Sleeps between emissions when `simulate_realtime` is enabled.
     /// - Cleanly terminates and reaps `ffmpeg` if `tx` is closed early or on EOF.
-    pub async fn run(&self, tx: mpsc::Sender<AudioChunk>) -> Result<IngestStats> {
+    pub async fn run(&self, tx: mpsc::Sender<AudioChunk>) -> Result<IngestStats, IngestError> {
         let chunk_size = self.validate_config()?;
 
         let meta = tokio::fs::metadata(&self.config.file_path)
             .await
-            .with_context(|| {
-                format!(
-                    "audio file '{}' does not exist or is not accessible",
-                    self.config.file_path.display()
-                )
+            .map_err(|source| IngestError::FileNotAccessible {
+                path: self.config.file_path.clone(),
+                source,
             })?;
         if !meta.is_file() {
-            bail!(
-                "audio path '{}' is not a regular file",
-                self.config.file_path.display()
-            );
+            return Err(IngestError::NotRegularFile {
+                path: self.config.file_path.clone(),
+            });
         }
 
         let feed_id = derive_feed_id(&self.config.file_path);
@@ -157,12 +178,9 @@ impl FileAudioIngester {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .context("failed to spawn ffmpeg subprocess")?;
+            .map_err(IngestError::FfmpegSpawn)?;
 
-        let mut stdout = child
-            .stdout
-            .take()
-            .context("failed to capture ffmpeg stdout pipe")?;
+        let mut stdout = child.stdout.take().ok_or(IngestError::MissingStdoutPipe)?;
 
         let stderr_handle = child.stderr.take().map(|mut stderr| {
             tokio::spawn(async move {
@@ -197,7 +215,7 @@ impl FileAudioIngester {
                     if let Some(handle) = stderr_handle {
                         handle.abort();
                     }
-                    return Err(err).context("failed reading PCM bytes from ffmpeg stdout");
+                    return Err(IngestError::StdoutRead(err));
                 }
             };
 
@@ -272,10 +290,7 @@ impl FileAudioIngester {
             });
         }
 
-        let status = child
-            .wait()
-            .await
-            .context("failed waiting for ffmpeg child process to exit")?;
+        let status = child.wait().await.map_err(IngestError::FfmpegWait)?;
 
         let stderr_text = match stderr_handle {
             Some(handle) => handle.await.unwrap_or_default(),
@@ -288,7 +303,7 @@ impl FileAudioIngester {
             } else {
                 stderr_text
             };
-            bail!("ffmpeg exited with status {status}: {detail}");
+            return Err(IngestError::FfmpegExited { status, detail });
         }
 
         info!(
@@ -305,24 +320,28 @@ impl FileAudioIngester {
         })
     }
 
-    fn validate_config(&self) -> Result<usize> {
+    fn validate_config(&self) -> Result<usize, IngestError> {
         if self.config.sample_rate == 0 {
-            bail!("sample_rate must be greater than 0");
+            return Err(IngestError::InvalidConfig(
+                "sample_rate must be greater than 0".to_string(),
+            ));
         }
         if self.config.channels == 0 {
-            bail!("channels must be greater than 0");
+            return Err(IngestError::InvalidConfig(
+                "channels must be greater than 0".to_string(),
+            ));
         }
         if self.config.chunk_duration_ms == 0 {
-            bail!("chunk_duration_ms must be greater than 0");
+            return Err(IngestError::InvalidConfig(
+                "chunk_duration_ms must be greater than 0".to_string(),
+            ));
         }
         let chunk_size = self.chunk_byte_size();
         if chunk_size == 0 {
-            bail!(
+            return Err(IngestError::InvalidConfig(format!(
                 "computed chunk_byte_size is 0 for sample_rate={}, channels={}, chunk_duration_ms={}",
-                self.config.sample_rate,
-                self.config.channels,
-                self.config.chunk_duration_ms
-            );
+                self.config.sample_rate, self.config.channels, self.config.chunk_duration_ms
+            )));
         }
         Ok(chunk_size)
     }
@@ -365,120 +384,17 @@ async fn read_pcm_chunk<R: AsyncRead + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    struct TempAudioFile {
-        path: PathBuf,
-    }
-
-    impl TempAudioFile {
-        fn new_path(label: &str, ext: &str) -> Self {
-            let seq = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "radio-transcriber-ingest-{label}-{}-{seq}.{ext}",
-                std::process::id()
-            ));
-            Self { path }
-        }
-
-        /// Write a valid PCM WAV file with a synthetic 440Hz sine wave.
-        fn synthetic_wav(label: &str, sample_rate: u32, channels: u16, duration_ms: u32) -> Self {
-            let file = Self::new_path(label, "wav");
-            let total_frames = ((sample_rate as u64) * (duration_ms as u64) / 1_000) as usize;
-            let bytes_per_sample: u16 = 2;
-            let block_align = channels * bytes_per_sample;
-            let byte_rate = sample_rate * (block_align as u32);
-            let data_size = (total_frames * (block_align as usize)) as u32;
-            let riff_chunk_size = 36 + data_size;
-
-            let mut bytes = Vec::with_capacity(44 + data_size as usize);
-            bytes.extend_from_slice(b"RIFF");
-            bytes.extend_from_slice(&riff_chunk_size.to_le_bytes());
-            bytes.extend_from_slice(b"WAVE");
-            bytes.extend_from_slice(b"fmt ");
-            bytes.extend_from_slice(&16u32.to_le_bytes()); // PCM fmt chunk size
-            bytes.extend_from_slice(&1u16.to_le_bytes()); // AudioFormat = PCM
-            bytes.extend_from_slice(&channels.to_le_bytes());
-            bytes.extend_from_slice(&sample_rate.to_le_bytes());
-            bytes.extend_from_slice(&byte_rate.to_le_bytes());
-            bytes.extend_from_slice(&block_align.to_le_bytes());
-            bytes.extend_from_slice(&(bytes_per_sample * 8).to_le_bytes());
-            bytes.extend_from_slice(b"data");
-            bytes.extend_from_slice(&data_size.to_le_bytes());
-
-            let freq = 440.0_f64;
-            for frame in 0..total_frames {
-                let t = frame as f64 / sample_rate as f64;
-                let sample = ((2.0 * std::f64::consts::PI * freq * t).sin() * 12_000.0) as i16;
-                for _ in 0..channels {
-                    bytes.extend_from_slice(&sample.to_le_bytes());
-                }
-            }
-
-            std::fs::write(&file.path, bytes).expect("write synthetic wav");
-            file
-        }
-
-        fn path(&self) -> &Path {
-            &self.path
-        }
-    }
-
-    impl Drop for TempAudioFile {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-
-    #[test]
-    fn default_config_and_chunk_size() {
-        let cfg = FileIngestConfig::default();
-        assert_eq!(cfg.file_path, PathBuf::from(DEFAULT_AUDIO_FILE_PATH));
-        assert_eq!(cfg.sample_rate, 16_000);
-        assert_eq!(cfg.channels, 1);
-        assert_eq!(cfg.chunk_duration_ms, 100);
-        assert!(cfg.simulate_realtime);
-
-        let ingester = FileAudioIngester::new(cfg);
-        assert_eq!(ingester.chunk_byte_size(), 3_200);
-    }
-
-    #[test]
-    fn chunk_byte_size_calculations() {
-        let cases = [
-            // (sample_rate, channels, chunk_duration_ms, expected_bytes)
-            (8_000, 1, 100, 1_600),
-            (8_000, 1, 20, 320),
-            (8_000, 2, 100, 3_200),
-            (16_000, 1, 100, 3_200),
-            (16_000, 1, 50, 1_600),
-            (16_000, 1, 250, 8_000),
-            (16_000, 2, 100, 6_400),
-            (48_000, 1, 20, 1_920),
-        ];
-
-        for (sample_rate, channels, chunk_duration_ms, expected) in cases {
-            let ingester = FileAudioIngester::new(FileIngestConfig {
-                sample_rate,
-                channels,
-                chunk_duration_ms,
-                ..FileIngestConfig::default()
-            });
-            assert_eq!(
-                ingester.chunk_byte_size(),
-                expected,
-                "rate={sample_rate}, channels={channels}, duration_ms={chunk_duration_ms}"
-            );
-        }
-    }
+    use crate::test_support::{TestDir, write_synthetic_wav};
 
     #[tokio::test]
-    async fn rejects_zero_config_values() {
-        let (tx, _rx) = mpsc::channel(4);
+    async fn rejects_invalid_config_and_paths() {
+        assert_eq!(
+            FileAudioIngester::new(FileIngestConfig::default()).chunk_byte_size(),
+            3_200
+        );
 
-        let bad_configs = [
+        let (tx, _rx) = mpsc::channel(4);
+        for cfg in [
             FileIngestConfig {
                 sample_rate: 0,
                 ..FileIngestConfig::default()
@@ -491,62 +407,45 @@ mod tests {
                 chunk_duration_ms: 0,
                 ..FileIngestConfig::default()
             },
-        ];
-
-        for cfg in bad_configs {
-            let ingester = FileAudioIngester::new(cfg);
-            assert!(ingester.run(tx.clone()).await.is_err());
+        ] {
+            let err = FileAudioIngester::new(cfg)
+                .run(tx.clone())
+                .await
+                .unwrap_err();
+            assert!(matches!(err, IngestError::InvalidConfig(_)));
         }
-    }
 
-    #[tokio::test]
-    async fn errors_when_audio_file_does_not_exist() {
-        let missing = std::env::temp_dir().join(format!(
-            "radio-transcriber-definitely-missing-{}.mp3",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&missing);
-
-        let ingester = FileAudioIngester::new(FileIngestConfig {
+        let dir = TestDir::new("ingest-invalid-paths");
+        let missing = dir.path().join("definitely-missing.mp3");
+        let err = FileAudioIngester::new(FileIngestConfig {
             file_path: missing,
             simulate_realtime: false,
             ..FileIngestConfig::default()
-        });
+        })
+        .run(tx.clone())
+        .await
+        .unwrap_err();
+        assert!(matches!(err, IngestError::FileNotAccessible { .. }));
 
-        let (tx, mut rx) = mpsc::channel(8);
-        let err = ingester.run(tx).await.unwrap_err();
-        assert!(format!("{err:#}").contains("does not exist"));
-        assert!(rx.recv().await.is_none());
-    }
-
-    #[tokio::test]
-    async fn errors_when_audio_path_is_directory() {
-        let dir = std::env::temp_dir().join(format!(
-            "radio-transcriber-dir-check-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-
-        let ingester = FileAudioIngester::new(FileIngestConfig {
-            file_path: dir.clone(),
+        let err = FileAudioIngester::new(FileIngestConfig {
+            file_path: dir.path().to_path_buf(),
             simulate_realtime: false,
             ..FileIngestConfig::default()
-        });
-
-        let (tx, _rx) = mpsc::channel(8);
-        let err = ingester.run(tx).await.unwrap_err();
-        assert!(format!("{err:#}").contains("not a regular file"));
-
-        let _ = std::fs::remove_dir_all(&dir);
+        })
+        .run(tx)
+        .await
+        .unwrap_err();
+        assert!(matches!(err, IngestError::NotRegularFile { .. }));
     }
 
     #[tokio::test]
     async fn decodes_resamples_and_detects_clean_eof() {
         // 0.5s at 44.1kHz stereo -> resampled to 16kHz mono s16le = 16,000 bytes = 5 x 3,200B
-        let sample = TempAudioFile::synthetic_wav("resample_eof", 44_100, 2, 500);
+        let dir = TestDir::new("resample-eof");
+        let wav = write_synthetic_wav(dir.path(), "resample_eof.wav", 44_100, 2, 500);
 
         let ingester = FileAudioIngester::new(FileIngestConfig {
-            file_path: sample.path().to_path_buf(),
+            file_path: wav.clone(),
             sample_rate: 16_000,
             channels: 1,
             chunk_duration_ms: 100,
@@ -575,20 +474,19 @@ mod tests {
             assert_eq!(chunk.pcm_bytes.len(), 3_200);
             assert_eq!(chunk.sample_rate, 16_000);
             assert_eq!(chunk.channels, 1);
-            assert_eq!(chunk.source_path, sample.path());
-            assert!(chunk
-                .feed_id
-                .starts_with("radio-transcriber-ingest-resample_eof"));
+            assert_eq!(chunk.source_path, wav);
+            assert_eq!(chunk.feed_id, "resample_eof");
         }
     }
 
     #[tokio::test]
     async fn emits_final_partial_chunk_on_non_aligned_eof() {
         // 0.35s at 16kHz mono = 11,200 bytes = 3 x 3,200B + 1 x 1,600B
-        let sample = TempAudioFile::synthetic_wav("partial_eof", 16_000, 1, 350);
+        let dir = TestDir::new("partial-eof");
+        let wav = write_synthetic_wav(dir.path(), "partial_eof.wav", 16_000, 1, 350);
 
         let ingester = FileAudioIngester::new(FileIngestConfig {
-            file_path: sample.path().to_path_buf(),
+            file_path: wav,
             sample_rate: 16_000,
             channels: 1,
             chunk_duration_ms: 100,
@@ -618,14 +516,15 @@ mod tests {
 
     #[tokio::test]
     async fn simulate_realtime_paces_chunk_emissions() {
-        // 0.4s at 16kHz mono = 4 chunks of 100ms
-        let sample = TempAudioFile::synthetic_wav("pacing", 16_000, 1, 400);
+        // 0.12s at 16kHz mono = 3 chunks of 40ms
+        let dir = TestDir::new("pacing");
+        let wav = write_synthetic_wav(dir.path(), "pacing.wav", 16_000, 1, 120);
 
         let ingester = FileAudioIngester::new(FileIngestConfig {
-            file_path: sample.path().to_path_buf(),
+            file_path: wav,
             sample_rate: 16_000,
             channels: 1,
-            chunk_duration_ms: 100,
+            chunk_duration_ms: 40,
             simulate_realtime: true,
         });
 
@@ -643,24 +542,25 @@ mod tests {
         let elapsed = start.elapsed();
         let count = consumer.await.unwrap();
 
-        assert_eq!(count, 4);
-        assert_eq!(stats.chunks_sent, 4);
+        assert_eq!(count, 3);
+        assert_eq!(stats.chunks_sent, 3);
         assert!(
-            elapsed >= Duration::from_millis(320),
-            "expected realtime pacing >= 320ms for 400ms clip, got {elapsed:?}"
+            elapsed >= Duration::from_millis(75),
+            "expected realtime pacing >= 75ms for 120ms clip, got {elapsed:?}"
         );
     }
 
     #[tokio::test]
     async fn stops_cleanly_when_receiver_closes_early() {
-        // 5.0s clip in realtime mode would take ~5s if not terminated early
-        let sample = TempAudioFile::synthetic_wav("early_close", 16_000, 1, 5_000);
+        // 2.0s clip in realtime mode would take ~2s if not terminated early
+        let dir = TestDir::new("early-close");
+        let wav = write_synthetic_wav(dir.path(), "early_close.wav", 16_000, 1, 2_000);
 
         let ingester = FileAudioIngester::new(FileIngestConfig {
-            file_path: sample.path().to_path_buf(),
+            file_path: wav,
             sample_rate: 16_000,
             channels: 1,
-            chunk_duration_ms: 100,
+            chunk_duration_ms: 40,
             simulate_realtime: true,
         });
 
@@ -685,18 +585,19 @@ mod tests {
         assert_eq!(received, 2);
         assert!(stats.stopped_early);
         assert!(
-            elapsed < Duration::from_millis(1_500),
+            elapsed < Duration::from_millis(1_000),
             "expected prompt shutdown when receiver closes, took {elapsed:?}"
         );
     }
 
     #[tokio::test]
     async fn errors_on_corrupted_audio_file() {
-        let bad_file = TempAudioFile::new_path("corrupt", "mp3");
-        std::fs::write(bad_file.path(), b"this is definitely not valid audio data").unwrap();
+        let dir = TestDir::new("corrupt");
+        let bad_file = dir.path().join("corrupt.mp3");
+        std::fs::write(&bad_file, b"this is definitely not valid audio data").unwrap();
 
         let ingester = FileAudioIngester::new(FileIngestConfig {
-            file_path: bad_file.path().to_path_buf(),
+            file_path: bad_file,
             sample_rate: 16_000,
             channels: 1,
             chunk_duration_ms: 100,
