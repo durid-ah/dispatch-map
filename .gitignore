@@ -47,13 +47,12 @@ test_data/
 node_modules/
 packages/api/static/app/
 
-# Rust build output & local audio samples
+# Rust build output, local audio samples & models
 performance/target/
 performance/radio-transcriber/samples/*.mp3
 performance/radio-transcriber/samples/*.wav
 performance/radio-transcriber/samples/*.m4a
 
-# Radio transcriber model weights (keep .gitkeep and README.md tracked)
-performance/radio-transcriber/models/*
-!performance/radio-transcriber/models/.gitkeep
+# Models
+performance/radio-transcriber/models/
 !performance/radio-transcriber/models/README.md
