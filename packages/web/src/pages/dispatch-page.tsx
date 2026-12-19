@@ -5,11 +5,12 @@ import { LocationEstimateBanner } from '@/components/layout/location-estimate-ba
 import { useEventsQuery } from '@/features/events/api/use-events-query.ts'
 import { EventList } from '@/features/events/components/event-list.tsx'
 import type { EventWithCoords } from '@/features/events/types/index.ts'
-import { DispatchMap } from '@/features/map/components/dispatch-map.tsx'
+import { DispatchMap, type MapFocusRequest } from '@/features/map/components/dispatch-map.tsx'
 
 export function DispatchPage() {
   const [hours, setHours] = useState(24)
   const [selectedEventId, setSelectedEventId] = useState<number | null>(null)
+  const [focusRequest, setFocusRequest] = useState<MapFocusRequest | null>(null)
 
   const {
     data: events,
@@ -31,12 +32,31 @@ export function DispatchPage() {
 
   const handleDeselectEvent = () => {
     setSelectedEventId(null)
+    setFocusRequest(null)
+  }
+
+  const handleCenterOnMap = (event: EventWithCoords) => {
+    const { latitude, longitude } = event
+    if (
+      typeof latitude !== 'number' ||
+      typeof longitude !== 'number' ||
+      Number.isNaN(latitude) ||
+      Number.isNaN(longitude)
+    ) {
+      return
+    }
+    setFocusRequest((prev) => ({
+      latitude,
+      longitude,
+      nonce: (prev?.nonce ?? 0) + 1,
+    }))
   }
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && selectedEventId !== null) {
         setSelectedEventId(null)
+        setFocusRequest(null)
       }
     }
     window.addEventListener('keydown', handleKeyDown)
@@ -46,6 +66,7 @@ export function DispatchPage() {
   const handleHoursChange = (newHours: number) => {
     setHours(newHours)
     setSelectedEventId(null)
+    setFocusRequest(null)
   }
 
   const handleRefresh = () => {
@@ -72,7 +93,7 @@ export function DispatchPage() {
           selectedEvent={selectedEvent}
           onSelectEvent={handleSelectEvent}
           onDeselectEvent={handleDeselectEvent}
-          onCenterOnMap={handleSelectEvent}
+          onCenterOnMap={handleCenterOnMap}
           isLoading={isLoading}
           isError={isError}
           error={error}
@@ -81,6 +102,7 @@ export function DispatchPage() {
         <DispatchMap
           events={events}
           selectedEventId={selectedEventId}
+          focusRequest={focusRequest}
           onSelectEvent={handleSelectEvent}
         />
       </div>
