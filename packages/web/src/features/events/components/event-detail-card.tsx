@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Clock,
   Loader2,
+  LocateFixed,
   MapPin,
   Shield,
   Users,
@@ -30,8 +31,13 @@ export interface EventDetailCardProps {
 export function EventDetailCard({
   event,
   onBack,
+  onCenterOnMap,
 }: EventDetailCardProps) {
-  const hasCoords = event.latitude !== null && event.longitude !== null
+  const hasCoords =
+    typeof event.latitude === 'number' &&
+    typeof event.longitude === 'number' &&
+    !Number.isNaN(event.latitude) &&
+    !Number.isNaN(event.longitude)
   const categoryVariant = getCallCategoryVariant(event.call_type)
   const relativeTime = formatRelativeTime(event.time_received)
   const fullDateTime = formatFullDateTime(event.time_received)
@@ -115,6 +121,19 @@ export function EventDetailCard({
                   ? `📍 ${event.latitude?.toFixed(4)}, ${event.longitude?.toFixed(4)}`
                   : '⏳ Pending Geocoding'}
               </Badge>
+
+              {hasCoords && onCenterOnMap && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onCenterOnMap(event)}
+                  className="h-7 px-2 text-[11px] gap-1 shrink-0"
+                >
+                  <LocateFixed className="h-3.5 w-3.5" />
+                  <span>Zoom to event</span>
+                </Button>
+              )}
             </div>
           </Card>
 

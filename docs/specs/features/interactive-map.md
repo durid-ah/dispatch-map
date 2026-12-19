@@ -28,7 +28,8 @@ The interactive map plots geocoded dispatch incidents on an OpenStreetMap Leafle
   - `traffic` (`traffic`, `accident`, `crash`): `#f59e0b`
   - `police` (fallback): `#3b82f6`
 - Clicking a marker calls `onSelectEvent`, updating `selectedEventId` in `DispatchPage` and opening the incident detail view ([event-details-and-responders.md](event-details-and-responders.md)).
-- Selected markers add `marker-selected`; `MapController` runs `map.flyTo([latitude, longitude], 15, { duration: 1.2 })` when `selectedEventId` matches a mapped event.
+- Selected markers add `marker-selected` without automatically panning or zooming the map viewport.
+- `MapController` runs `map.flyTo([latitude, longitude], 15, { duration: 1.2 })` only when given an explicit `focusRequest` (`{ latitude, longitude, nonce }`), triggered by the `"Zoom to event"` button in `EventDetailCard`. Incrementing `nonce` allows repeated clicks to re-trigger the fly-to after panning or zooming away.
 
 ## 3. Interfaces & Contracts
 
@@ -40,7 +41,7 @@ The interactive map plots geocoded dispatch incidents on an OpenStreetMap Leafle
 | Scenario | Behavior | Outcome |
 |---|---|---|
 | `null` or `NaN` coordinates | Excluded from `mappedEvents` | Omitted from map without errors; stays in `EventList` |
-| Ungeocoded event selected | `selectedEvent` is `null` | Viewport unchanged; sidebar shows `⏳ Pending Geocoding` |
+| Ungeocoded event selected | No `focusRequest` emitted | Viewport unchanged; sidebar shows `⏳ Pending Geocoding` and hides `"Zoom to event"` |
 | Empty `events` | `mappedEvents` is `[]` | Renders base tiles centered on Richmond, VA |
 
 ## 5. Verification

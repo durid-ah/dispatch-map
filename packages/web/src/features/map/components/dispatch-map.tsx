@@ -4,9 +4,16 @@ import 'leaflet/dist/leaflet.css'
 import type { EventWithCoords } from '@/features/events/types/index.ts'
 import { EventMarker } from '@/features/map/components/event-marker.tsx'
 
+export interface MapFocusRequest {
+  latitude: number
+  longitude: number
+  nonce: number
+}
+
 export interface DispatchMapProps {
   events?: EventWithCoords[]
   selectedEventId?: number | null
+  focusRequest?: MapFocusRequest | null
   onSelectEvent?: (event: EventWithCoords) => void
   center?: [number, number]
   zoom?: number
@@ -18,16 +25,16 @@ const DEFAULT_ZOOM = 12
 
 type GeocodedEvent = EventWithCoords & { latitude: number; longitude: number }
 
-function MapController({ selectedEvent }: { selectedEvent?: GeocodedEvent | null }) {
+function MapController({ focusRequest }: { focusRequest?: MapFocusRequest | null }) {
   const map = useMap()
 
   useEffect(() => {
-    if (selectedEvent?.latitude != null && selectedEvent?.longitude != null) {
-      map.flyTo([selectedEvent.latitude, selectedEvent.longitude], 15, {
+    if (focusRequest) {
+      map.flyTo([focusRequest.latitude, focusRequest.longitude], 15, {
         duration: 1.2,
       })
     }
-  }, [map, selectedEvent])
+  }, [map, focusRequest])
 
   // Leaflet only listens for window resizes; keep tiles filling the container
   // when surrounding layout changes (e.g. a banner being dismissed).
@@ -44,6 +51,7 @@ function MapController({ selectedEvent }: { selectedEvent?: GeocodedEvent | null
 export function DispatchMap({
   events = [],
   selectedEventId = null,
+  focusRequest = null,
   onSelectEvent,
   center = DEFAULT_CENTER,
   zoom = DEFAULT_ZOOM,
@@ -59,11 +67,6 @@ export function DispatchMap({
     )
   }, [events])
 
-  const selectedEvent = useMemo(() => {
-    if (!selectedEventId) return null
-    return mappedEvents.find((e) => e.id === selectedEventId) || null
-  }, [mappedEvents, selectedEventId])
-
   return (
     <div className={className}>
       <MapContainer
@@ -77,7 +80,7 @@ export function DispatchMap({
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
 
-        <MapController selectedEvent={selectedEvent} />
+        <MapController focusRequest={focusRequest} />
 
         {mappedEvents.map((event) => (
           <EventMarker
