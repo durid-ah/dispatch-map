@@ -29,7 +29,7 @@ The interactive map plots geocoded dispatch incidents on an OpenStreetMap Leafle
   - `medical` (`med`, `ems`, `cardiac`, `injury`): `#10b981`
   - `traffic` (`traffic`, `accident`, `crash`): `#f59e0b`
   - `police` (fallback): `#3b82f6`
-- At zoom `<= 16`, nearby unselected markers within `34px` are grouped into a `34x34` count cluster marker that zooms in (`+2`, capped at `18`) on click. Leaflet zoom controls and the search clear button use `>= 32px` touch targets.
+- At zoom `<= 16`, nearby unselected markers of the same rendered color (`fire`, `medical`, `traffic`, `police`, or inactive `#64748b`) within `34px` are grouped into a `34x34` count cluster marker colored to match that zooms in (`+2`, capped at `18`) on click. Inactive clusters use `zIndexOffset: -100` so active clusters sit on top. Leaflet zoom controls and the search clear button use `>= 32px` touch targets.
 - Clicking a marker calls `onSelectEvent`, updating `selectedEventId` in `DispatchPage` and opening the incident detail view ([event-details-and-responders.md](event-details-and-responders.md)).
 - Events older than 1 hour (`isEventInactive`, `EVENT_INACTIVE_THRESHOLD_MS = 60 * 60 * 1000` in `formatters.ts`) add `marker-inactive`, omit/disable the pulsing ring, render a muted grey dot (`#64748b`), and use a lower `zIndexOffset` (`-100`) so active markers (`0`) render on top. Inactivity recomputes on each 30s poll/re-render with no extra timer.
 - Selected markers add `marker-selected` (`zIndexOffset: 100`) without automatically panning or zooming the map viewport; selected inactive markers remain non-blinking and grey while keeping the selection highlight ring.
