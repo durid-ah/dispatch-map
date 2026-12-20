@@ -21,7 +21,7 @@ The interactive map plots geocoded dispatch incidents on an OpenStreetMap Leafle
 
 ## 2. Requirements & Behavior
 
-- `DispatchPage` places `DispatchMap` above `EventList` on mobile and to its right on `md`+ (`flex-col-reverse md:flex-row`).
+- `DispatchPage` places `DispatchMap` above `EventList` on mobile (`50%`/`50%` vertical split so both remain visible, including when tapping `"Zoom to event"`) and to its right on `md`+ (`flex-col-reverse md:flex-row`).
 - `DispatchMap` initializes `MapContainer` at `[37.5407, -77.436]`, zoom `12`, `scrollWheelZoom={true}`, using OpenStreetMap tiles (`https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png`).
 - `DispatchMap` filters `events` to finite numeric coordinates (`typeof === 'number'`, `!Number.isNaN`).
 - `EventMarker` renders a `24x24` `L.divIcon` (`iconAnchor: [12, 12]`, `popupAnchor: [0, -14]`) with a pulsing ring and dot colored by `call_type`:

@@ -65,7 +65,7 @@ export function EventList({
   }
 
   return (
-    <div className="w-full max-w-full min-w-0 md:w-[390px] md:min-w-[320px] md:max-w-[440px] bg-card/40 border-r border-border flex flex-col h-full shrink-0 z-10 overflow-hidden">
+    <div className="w-full max-w-full min-w-0 md:w-[390px] md:min-w-[320px] md:max-w-[440px] bg-card/40 border-t md:border-t-0 md:border-r border-border flex flex-col h-[50%] shrink-0 min-h-0 md:h-full z-10 overflow-hidden">
       <div className="p-3 border-b border-border flex flex-col gap-2 bg-card/60">
         <div className="relative flex items-center">
           <Search className="absolute left-2.5 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
