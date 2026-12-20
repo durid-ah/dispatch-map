@@ -70,7 +70,8 @@ export function EventList({
         <div className="relative flex items-center">
           <Search className="absolute left-2.5 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
           <Input
-            type="search"
+            type="text"
+            enterKeyHint="search"
             className="pl-8 pr-8 h-8 text-xs bg-card border-border"
             placeholder="Search by call type, address, ID..."
             value={searchQuery}
