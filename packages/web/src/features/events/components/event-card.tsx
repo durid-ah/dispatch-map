@@ -45,17 +45,15 @@ export function EventCard({
           'bg-accent/70 border-primary ring-1 ring-primary shadow-sm',
       )}
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-start justify-between gap-2 min-w-0">
         <Badge
           variant={categoryVariant}
-          className="max-w-[210px] min-w-0 text-[11px] font-semibold tracking-wide"
+          className="min-w-0 text-[11px] font-semibold tracking-wide leading-snug break-words"
         >
-          <span className="truncate" title={event.call_type}>
-            {event.call_type}
-          </span>
+          <span>{event.call_type}</span>
         </Badge>
         <span
-          className="text-[11px] text-muted-foreground whitespace-nowrap"
+          className="text-[11px] text-muted-foreground whitespace-nowrap shrink-0 mt-0.5"
           title={new Date(event.time_received).toLocaleString()}
         >
           {relativeTime}
