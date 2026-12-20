@@ -72,7 +72,7 @@ export function EventList({
           <Input
             type="text"
             enterKeyHint="search"
-            className="pl-8 pr-8 h-8 text-xs bg-card border-border"
+            className="pl-8 pr-9 h-8 text-xs bg-card border-border"
             placeholder="Search by call type or address..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -83,7 +83,7 @@ export function EventList({
               type="button"
               variant="ghost"
               size="icon"
-              className="absolute right-1 h-6 w-6 text-muted-foreground hover:text-foreground"
+              className="absolute right-0 h-8 w-8 text-muted-foreground hover:text-foreground"
               onClick={() => setSearchQuery('')}
               aria-label="Clear search"
             >
