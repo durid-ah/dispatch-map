@@ -2,7 +2,11 @@ import { MapPin } from 'lucide-react'
 import { Badge } from '@/components/ui/badge.tsx'
 import { Card } from '@/components/ui/card.tsx'
 import type { EventWithCoords } from '@/features/events/types/index.ts'
-import { formatRelativeTime, getCallCategoryVariant } from '@/lib/formatters.ts'
+import {
+  formatRelativeTime,
+  getCallCategoryVariant,
+  isEventInactive,
+} from '@/lib/formatters.ts'
 import { cn } from '@/lib/utils.ts'
 
 export interface EventCardProps {
@@ -19,6 +23,7 @@ export function EventCard({
   const hasCoords = event.latitude !== null && event.longitude !== null
   const relativeTime = formatRelativeTime(event.time_received)
   const categoryVariant = getCallCategoryVariant(event.call_type)
+  const isInactive = isEventInactive(event.time_received)
 
   const handleClick = () => {
     onSelect?.(event)
@@ -41,14 +46,18 @@ export function EventCard({
       onKeyDown={handleKeyDown}
       className={cn(
         'cursor-pointer p-3 transition-all hover:bg-accent/40 hover:border-slate-600 space-y-2 select-none border-border/70',
+        isInactive && 'opacity-65 bg-card/50',
         isSelected &&
           'bg-accent/70 border-primary ring-1 ring-primary shadow-sm',
       )}
     >
       <div className="flex items-center justify-between gap-2">
         <Badge
-          variant={categoryVariant}
-          className="max-w-[210px] min-w-0 text-[11px] font-semibold tracking-wide"
+          variant={isInactive ? 'outline' : categoryVariant}
+          className={cn(
+            'max-w-[210px] min-w-0 text-[11px] font-semibold tracking-wide',
+            isInactive && 'bg-muted text-muted-foreground border-border',
+          )}
         >
           <span className="truncate" title={event.call_type}>
             {event.call_type}
@@ -64,7 +73,12 @@ export function EventCard({
 
       <div className="flex items-start gap-1.5 text-xs text-muted-foreground">
         <MapPin className="h-3.5 w-3.5 shrink-0 mt-0.5 text-muted-foreground/80" />
-        <span className="break-words text-foreground/90 font-medium leading-snug">
+        <span
+          className={cn(
+            'break-words font-medium leading-snug',
+            isInactive ? 'text-muted-foreground' : 'text-foreground/90',
+          )}
+        >
           {event.location}
         </span>
       </div>
@@ -74,7 +88,7 @@ export function EventCard({
           variant="outline"
           className={cn(
             'text-[10px] px-1.5 py-0 font-medium',
-            hasCoords
+            hasCoords && !isInactive
               ? 'text-sky-400 border-sky-500/30 bg-sky-500/10'
               : 'text-muted-foreground/80 border-border',
           )}

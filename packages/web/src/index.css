@@ -144,10 +144,25 @@ body {
   }
 }
 
+.dispatch-marker-wrapper.marker-inactive .marker-pulse {
+  display: none;
+  animation: none;
+}
+
+.dispatch-marker-wrapper.marker-inactive .marker-dot {
+  background-color: #64748b;
+  border-color: #94a3b8;
+  opacity: 0.75;
+}
+
 .dispatch-marker-wrapper.marker-selected .marker-dot {
   transform: scale(1.4);
   border-color: #fef08a;
   box-shadow: 0 0 10px rgba(254, 240, 138, 0.8);
+}
+
+.dispatch-marker-wrapper.marker-inactive.marker-selected .marker-dot {
+  opacity: 1;
 }
 
 /* Custom Popup Overrides */
