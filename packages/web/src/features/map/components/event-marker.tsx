@@ -55,11 +55,15 @@ export function EventMarker({ event, isSelected = false, onSelect }: EventMarker
     }
   }, [isSelected])
 
+  const label = `${event.call_type} at ${event.location}`
+
   return (
     <Marker
       ref={markerRef}
       position={[event.latitude, event.longitude]}
       icon={icon}
+      alt={label}
+      title={label}
       eventHandlers={{
         click: () => onSelect?.(event),
       }}
