@@ -45,17 +45,17 @@ export function EventCard({
       onClick={handleClick}
       onKeyDown={handleKeyDown}
       className={cn(
-        'cursor-pointer p-3 transition-all hover:bg-accent/40 hover:border-slate-600 space-y-2 select-none border-border/70',
+        'cursor-pointer p-3 transition-all hover:bg-accent/40 hover:border-slate-600 space-y-2 select-none border-border/70 min-w-0 max-w-full overflow-hidden',
         isInactive && 'opacity-65 bg-card/50',
         isSelected &&
           'bg-accent/70 border-primary ring-1 ring-primary shadow-sm',
       )}
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2 min-w-0 max-w-full">
         <Badge
           variant={isInactive ? 'outline' : categoryVariant}
           className={cn(
-            'max-w-[210px] min-w-0 text-[11px] font-semibold tracking-wide',
+            'max-w-full min-w-0 text-[11px] font-semibold tracking-wide',
             isInactive && 'bg-muted text-muted-foreground border-border',
           )}
         >
@@ -64,18 +64,18 @@ export function EventCard({
           </span>
         </Badge>
         <span
-          className="text-[11px] text-muted-foreground whitespace-nowrap"
+          className="text-[11px] text-muted-foreground whitespace-nowrap shrink-0"
           title={new Date(event.time_received).toLocaleString()}
         >
           {relativeTime}
         </span>
       </div>
 
-      <div className="flex items-start gap-1.5 text-xs text-muted-foreground">
+      <div className="flex items-start gap-1.5 text-xs text-muted-foreground min-w-0">
         <MapPin className="h-3.5 w-3.5 shrink-0 mt-0.5 text-muted-foreground/80" />
         <span
           className={cn(
-            'break-words font-medium leading-snug',
+            'min-w-0 break-words font-medium leading-snug',
             isInactive ? 'text-muted-foreground' : 'text-foreground/90',
           )}
         >

@@ -34,17 +34,17 @@ export function AppHeader({
   eventCount,
 }: AppHeaderProps) {
   return (
-    <header className="flex items-center justify-between px-4 py-2.5 gap-4 bg-card/60 backdrop-blur-md border-b border-border">
-      <div className="flex items-center gap-3.5">
-        <div className="flex items-center gap-2.5">
-          <span className="text-xl leading-none select-none" aria-hidden="true">
+    <header className="flex flex-wrap sm:flex-nowrap items-center justify-between px-3 sm:px-4 py-2 sm:py-2.5 gap-2 sm:gap-4 bg-card/60 backdrop-blur-md border-b border-border min-w-0">
+      <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-xl leading-none select-none shrink-0" aria-hidden="true">
             🚨
           </span>
-          <div className="flex flex-col">
-            <h1 className="text-sm font-bold tracking-tight text-foreground leading-tight">
+          <div className="flex flex-col min-w-0">
+            <h1 className="text-sm font-bold tracking-tight text-foreground leading-tight whitespace-nowrap">
               911 Dispatch
             </h1>
-            <span className="text-[11px] font-medium text-muted-foreground leading-tight">
+            <span className="hidden sm:inline text-[11px] font-medium text-muted-foreground leading-tight truncate">
               Active Emergency CAD Calls
             </span>
           </div>
@@ -52,18 +52,18 @@ export function AppHeader({
 
         <Badge
           variant="outline"
-          className="gap-1.5 border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-400"
+          className="gap-1.5 shrink-0 border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-400"
         >
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_6px_#22c55e] animate-pulse" />
           <span className="text-[10px] font-bold tracking-wider">LIVE</span>
         </Badge>
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center justify-between sm:justify-end gap-2 sm:gap-3 w-full sm:w-auto min-w-0">
         {eventCount !== undefined && (
           <Badge
             variant="secondary"
-            className="gap-1.5 px-2.5 py-1 font-mono text-xs border border-border bg-card/80"
+            className="gap-1.5 shrink-0 px-2.5 py-1 font-mono text-xs border border-border bg-card/80"
           >
             <span className="font-bold text-sky-400">{eventCount}</span>
             <span className="text-[10px] uppercase font-semibold text-muted-foreground">
@@ -72,13 +72,13 @@ export function AppHeader({
           </Badge>
         )}
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <Select
             value={String(hours)}
             onValueChange={(val) => onHoursChange?.(Number(val))}
           >
             <SelectTrigger
-              className="w-[145px] h-8 text-xs bg-card border-border"
+              className="w-[132px] sm:w-[145px] h-8 text-xs bg-card border-border"
               aria-label="Time Range"
             >
               <SelectValue placeholder="Select range" />
@@ -97,7 +97,7 @@ export function AppHeader({
               type="button"
               variant="outline"
               size="icon"
-              className="h-8 w-8 bg-card border-border text-muted-foreground hover:text-foreground"
+              className="h-8 w-8 shrink-0 bg-card border-border text-muted-foreground hover:text-foreground"
               onClick={onRefresh}
               disabled={isFetching}
               title="Refresh data"
