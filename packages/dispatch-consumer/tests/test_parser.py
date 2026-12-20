@@ -1,5 +1,5 @@
 import csv
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 import sys
 import unittest
@@ -15,13 +15,21 @@ from scraper.richmond_active_calls import parse_time_received
 
 class ConsumerParserTests(unittest.TestCase):
     def test_parse_time_received_valid_and_invalid(self):
-        dt = parse_time_received("07/04/2026 14:50")
-        self.assertIsNotNone(dt)
-        self.assertEqual(dt.year, 2026)
-        self.assertEqual(dt.month, 7)
-        self.assertEqual(dt.day, 4)
-        self.assertEqual(dt.hour, 14)
-        self.assertEqual(dt.minute, 50)
+        # Summer (EDT, UTC-4)
+        dt_edt = parse_time_received("07/04/2026 14:50")
+        self.assertIsNotNone(dt_edt)
+        self.assertEqual(
+            dt_edt,
+            datetime(2026, 7, 4, 18, 50, tzinfo=timezone.utc),
+        )
+
+        # Winter (EST, UTC-5)
+        dt_est = parse_time_received("12/20/2026 17:42")
+        self.assertIsNotNone(dt_est)
+        self.assertEqual(
+            dt_est,
+            datetime(2026, 12, 20, 22, 42, tzinfo=timezone.utc),
+        )
 
         invalid = parse_time_received("invalid-date-string")
         self.assertIsNone(invalid)

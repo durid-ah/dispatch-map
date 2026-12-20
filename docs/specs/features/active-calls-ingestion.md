@@ -30,7 +30,7 @@ Polls Richmond's Active Calls HTML feed every 45 seconds, parses incident and un
 ## 2. Requirements & Behavior
 
 - Polls `ACTIVE_CALLS_URL` every `45`s (`30.0`s HTTP timeout, `USER_AGENT` header); requires a 2xx response.
-- Extracts optional timestamp (`As of <timestamp> - This page will refresh every 45 seconds`) and `<table id="tblActiveCallsListing"><tbody>` rows of 7 ordered columns: `time_received` (`%m/%d/%Y %H:%M`), `agency`, `dispatch_area`, `unit`, `call_type`, `location`, `status`.
+- Extracts optional timestamp (`As of <timestamp> - This page will refresh every 45 seconds`) and `<table id="tblActiveCallsListing"><tbody>` rows of 7 ordered columns: `time_received` (`%m/%d/%Y %H:%M`, parsed as `America/New_York` and converted to UTC), `agency`, `dispatch_area`, `unit`, `call_type`, `location`, `status`.
 - Computes `external_id` as `sha256(f"{time_received}|{call_type}|{location}")`.
 - Deduplicates snapshot rows by `(external_id, unit, agency, dispatch_area, status)`, then groups by `external_id` and `(unit, agency, dispatch_area)`, sorting unique statuses ascending by `STATUS_ORDER` (`DISPATCHED=1`, `ENROUTE=2`, `ARRIVED=3`, unknown `0`).
 - Executes one DB transaction per poll (commits at end, rolls back on error):
