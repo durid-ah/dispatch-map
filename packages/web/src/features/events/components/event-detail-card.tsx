@@ -53,7 +53,7 @@ export function EventDetailCard({
   const responders = respondersData?.responders ?? []
 
   return (
-    <div className="w-full md:w-[390px] md:min-w-[320px] md:max-w-[440px] bg-card/40 border-r border-border flex flex-col h-full shrink-0 z-10">
+    <div className="w-full md:w-[390px] md:min-w-[320px] md:max-w-[440px] bg-card/40 border-t md:border-t-0 md:border-r border-border flex flex-col h-[50%] min-h-0 md:h-full md:shrink-0 z-10">
       {/* Top Action Header */}
       <div className="p-3 border-b border-border flex items-center justify-between bg-card/70 backdrop-blur-xs">
         <Button
