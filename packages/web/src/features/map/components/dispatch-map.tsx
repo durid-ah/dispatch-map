@@ -1,5 +1,6 @@
-import { useEffect, useMemo } from 'react'
-import { MapContainer, TileLayer, useMap } from 'react-leaflet'
+import { useEffect, useMemo, useState } from 'react'
+import L from 'leaflet'
+import { MapContainer, Marker, TileLayer, useMap, useMapEvents } from 'react-leaflet'
 import 'leaflet/dist/leaflet.css'
 import type { EventWithCoords } from '@/features/events/types/index.ts'
 import { EventMarker } from '@/features/map/components/event-marker.tsx'
@@ -22,8 +23,26 @@ export interface DispatchMapProps {
 
 const DEFAULT_CENTER: [number, number] = [37.5407, -77.436] // Richmond, VA
 const DEFAULT_ZOOM = 12
+const CLUSTER_RADIUS_PX = 34
+const MAX_CLUSTER_ZOOM = 16
 
 type GeocodedEvent = EventWithCoords & { latitude: number; longitude: number }
+
+interface EventCluster {
+  key: string
+  latitude: number
+  longitude: number
+  events: GeocodedEvent[]
+}
+
+function createClusterIcon(count: number): L.DivIcon {
+  return L.divIcon({
+    className: 'dispatch-marker-wrapper',
+    html: `<div class="dispatch-cluster-marker">${count}</div>`,
+    iconSize: [34, 34],
+    iconAnchor: [17, 17],
+  })
+}
 
 function MapController({ focusRequest }: { focusRequest?: MapFocusRequest | null }) {
   const map = useMap()
@@ -46,6 +65,106 @@ function MapController({ focusRequest }: { focusRequest?: MapFocusRequest | null
   }, [map])
 
   return null
+}
+
+function ClusteredMarkers({
+  events,
+  selectedEventId,
+  onSelectEvent,
+}: {
+  events: GeocodedEvent[]
+  selectedEventId: number | null
+  onSelectEvent?: (event: EventWithCoords) => void
+}) {
+  const map = useMap()
+  const [zoom, setZoom] = useState(() => map.getZoom())
+
+  useMapEvents({
+    zoomend: () => setZoom(map.getZoom()),
+  })
+
+  const clusters = useMemo<EventCluster[]>(() => {
+    if (zoom > MAX_CLUSTER_ZOOM) {
+      return events.map((event) => ({
+        key: `event-${event.id}`,
+        latitude: event.latitude,
+        longitude: event.longitude,
+        events: [event],
+      }))
+    }
+
+    const result: Array<EventCluster & { px: number; py: number }> = []
+    for (const event of events) {
+      if (event.id === selectedEventId) {
+        const pt = map.project([event.latitude, event.longitude], zoom)
+        result.push({
+          key: `event-${event.id}`,
+          latitude: event.latitude,
+          longitude: event.longitude,
+          events: [event],
+          px: pt.x,
+          py: pt.y,
+        })
+        continue
+      }
+
+      const pt = map.project([event.latitude, event.longitude], zoom)
+      const match = result.find(
+        (c) =>
+          !(c.events.length === 1 && c.events[0].id === selectedEventId) &&
+          Math.hypot(c.px - pt.x, c.py - pt.y) < CLUSTER_RADIUS_PX,
+      )
+
+      if (match) {
+        const n = match.events.length
+        match.latitude = (match.latitude * n + event.latitude) / (n + 1)
+        match.longitude = (match.longitude * n + event.longitude) / (n + 1)
+        match.px = (match.px * n + pt.x) / (n + 1)
+        match.py = (match.py * n + pt.y) / (n + 1)
+        match.events.push(event)
+        match.key = `cluster-${match.events[0].id}-${match.events.length}`
+      } else {
+        result.push({
+          key: `event-${event.id}`,
+          latitude: event.latitude,
+          longitude: event.longitude,
+          events: [event],
+          px: pt.x,
+          py: pt.y,
+        })
+      }
+    }
+
+    return result
+  }, [events, map, selectedEventId, zoom])
+
+  return (
+    <>
+      {clusters.map((cluster) =>
+        cluster.events.length === 1 ? (
+          <EventMarker
+            key={cluster.events[0].id}
+            event={cluster.events[0]}
+            isSelected={cluster.events[0].id === selectedEventId}
+            onSelect={onSelectEvent}
+          />
+        ) : (
+          <Marker
+            key={cluster.key}
+            position={[cluster.latitude, cluster.longitude]}
+            icon={createClusterIcon(cluster.events.length)}
+            eventHandlers={{
+              click: () => {
+                map.flyTo([cluster.latitude, cluster.longitude], Math.min(zoom + 2, 18), {
+                  duration: 0.6,
+                })
+              },
+            }}
+          />
+        ),
+      )}
+    </>
+  )
 }
 
 export function DispatchMap({
@@ -82,14 +201,11 @@ export function DispatchMap({
 
         <MapController focusRequest={focusRequest} />
 
-        {mappedEvents.map((event) => (
-          <EventMarker
-            key={event.id}
-            event={event}
-            isSelected={event.id === selectedEventId}
-            onSelect={onSelectEvent}
-          />
-        ))}
+        <ClusteredMarkers
+          events={mappedEvents}
+          selectedEventId={selectedEventId}
+          onSelectEvent={onSelectEvent}
+        />
       </MapContainer>
     </div>
   )

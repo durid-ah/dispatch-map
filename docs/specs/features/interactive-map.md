@@ -22,11 +22,12 @@ The interactive map plots geocoded dispatch incidents on an OpenStreetMap Leafle
 - `DispatchPage` places `DispatchMap` above `EventList` on mobile and to its right on `md`+ (`flex-col-reverse md:flex-row`).
 - `DispatchMap` initializes `MapContainer` at `[37.5407, -77.436]`, zoom `12`, `scrollWheelZoom={true}`, using OpenStreetMap tiles (`https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png`).
 - `DispatchMap` filters `events` to finite numeric coordinates (`typeof === 'number'`, `!Number.isNaN`).
-- `EventMarker` renders a `24x24` `L.divIcon` (`iconAnchor: [12, 12]`, `popupAnchor: [0, -14]`) with a pulsing ring and dot colored by `call_type`:
+- `EventMarker` renders a `32x32` `L.divIcon` hit target (`iconAnchor: [16, 16]`, `popupAnchor: [0, -16]`) with a pulsing ring and dot colored by `call_type`:
   - `fire` (`fire`, `alarm`, `smoke`): `#ef4444`
   - `medical` (`med`, `ems`, `cardiac`, `injury`): `#10b981`
   - `traffic` (`traffic`, `accident`, `crash`): `#f59e0b`
   - `police` (fallback): `#3b82f6`
+- At zoom `<= 16`, nearby unselected markers within `34px` are grouped into a `34x34` count cluster marker that zooms in (`+2`, capped at `18`) on click. Leaflet zoom controls and the search clear button use `>= 32px` touch targets.
 - Clicking a marker calls `onSelectEvent`, updating `selectedEventId` in `DispatchPage` and opening the incident detail view ([event-details-and-responders.md](event-details-and-responders.md)).
 - Selected markers add `marker-selected` without automatically panning or zooming the map viewport.
 - `MapController` runs `map.flyTo([latitude, longitude], 15, { duration: 1.2 })` only when given an explicit `focusRequest` (`{ latitude, longitude, nonce }`), triggered by the `"Zoom to event"` button in `EventDetailCard`. Incrementing `nonce` allows repeated clicks to re-trigger the fly-to after panning or zooming away.

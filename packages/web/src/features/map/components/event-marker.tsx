@@ -35,9 +35,9 @@ function createMarkerIcon(callType: string, isSelected: boolean): L.DivIcon {
         <span class="marker-dot" style="background-color: ${color};"></span>
       </div>
     `,
-    iconSize: [24, 24],
-    iconAnchor: [12, 12],
-    popupAnchor: [0, -14],
+    iconSize: [32, 32],
+    iconAnchor: [16, 16],
+    popupAnchor: [0, -16],
   })
 }
 
