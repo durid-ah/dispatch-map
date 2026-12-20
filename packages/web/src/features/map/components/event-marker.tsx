@@ -66,6 +66,7 @@ export function EventMarker({ event, isSelected = false, onSelect }: EventMarker
     }
   }, [isSelected])
 
+  const label = `${event.call_type} at ${event.location}`
   const zIndexOffset = isSelected ? 100 : isInactive ? -100 : 0
 
   return (
@@ -73,6 +74,8 @@ export function EventMarker({ event, isSelected = false, onSelect }: EventMarker
       ref={markerRef}
       position={[event.latitude, event.longitude]}
       icon={icon}
+      alt={label}
+      title={label}
       zIndexOffset={zIndexOffset}
       eventHandlers={{
         click: () => onSelect?.(event),
