@@ -8,6 +8,8 @@ source_files:
   - packages/web/src/features/map/components/dispatch-map.tsx
   - packages/web/src/features/map/components/event-marker.tsx
   - packages/web/src/pages/dispatch-page.tsx
+  - packages/web/src/lib/formatters.ts
+  - packages/web/src/index.css
 tests: []
 ---
 
@@ -19,7 +21,7 @@ The interactive map plots geocoded dispatch incidents on an OpenStreetMap Leafle
 
 ## 2. Requirements & Behavior
 
-- `DispatchPage` places `DispatchMap` above `EventList` on mobile and to its right on `md`+ (`flex-col-reverse md:flex-row`).
+- `DispatchPage` places `DispatchMap` above `EventList` on mobile (`50%`/`50%` vertical split so both remain visible, including when tapping `"Zoom to event"`) and to its right on `md`+ (`flex-col-reverse md:flex-row`).
 - `DispatchMap` initializes `MapContainer` at `[37.5407, -77.436]`, zoom `12`, `scrollWheelZoom={true}`, using OpenStreetMap tiles (`https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png`).
 - `DispatchMap` filters `events` to finite numeric coordinates (`typeof === 'number'`, `!Number.isNaN`).
 - `EventMarker` renders a `24x24` `L.divIcon` (`iconAnchor: [12, 12]`, `popupAnchor: [0, -14]`) with a pulsing ring and dot colored by `call_type`:
@@ -28,7 +30,8 @@ The interactive map plots geocoded dispatch incidents on an OpenStreetMap Leafle
   - `traffic` (`traffic`, `accident`, `crash`): `#f59e0b`
   - `police` (fallback): `#3b82f6`
 - Clicking a marker calls `onSelectEvent`, updating `selectedEventId` in `DispatchPage` and opening the incident detail view ([event-details-and-responders.md](event-details-and-responders.md)).
-- Selected markers add `marker-selected` without automatically panning or zooming the map viewport.
+- Events older than 1 hour (`isEventInactive`, `EVENT_INACTIVE_THRESHOLD_MS = 60 * 60 * 1000` in `formatters.ts`) add `marker-inactive`, omit/disable the pulsing ring, render a muted grey dot (`#64748b`), and use a lower `zIndexOffset` (`-100`) so active markers (`0`) render on top. Inactivity recomputes on each 30s poll/re-render with no extra timer.
+- Selected markers add `marker-selected` (`zIndexOffset: 100`) without automatically panning or zooming the map viewport; selected inactive markers remain non-blinking and grey while keeping the selection highlight ring.
 - `MapController` runs `map.flyTo([latitude, longitude], 15, { duration: 1.2 })` only when given an explicit `focusRequest` (`{ latitude, longitude, nonce }`), triggered by the `"Zoom to event"` button in `EventDetailCard`. Incrementing `nonce` allows repeated clicks to re-trigger the fly-to after panning or zooming away.
 
 ## 3. Interfaces & Contracts

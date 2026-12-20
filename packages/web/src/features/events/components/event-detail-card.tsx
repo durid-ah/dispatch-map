@@ -19,6 +19,7 @@ import {
   formatFullDateTime,
   formatRelativeTime,
   getCallCategoryVariant,
+  isEventInactive,
 } from '@/lib/formatters.ts'
 import { cn } from '@/lib/utils.ts'
 
@@ -41,6 +42,7 @@ export function EventDetailCard({
   const categoryVariant = getCallCategoryVariant(event.call_type)
   const relativeTime = formatRelativeTime(event.time_received)
   const fullDateTime = formatFullDateTime(event.time_received)
+  const isInactive = isEventInactive(event.time_received)
 
   const {
     data: respondersData,
@@ -53,7 +55,7 @@ export function EventDetailCard({
   const responders = respondersData?.responders ?? []
 
   return (
-    <div className="w-full md:w-[390px] md:min-w-[320px] md:max-w-[440px] bg-card/40 border-r border-border flex flex-col h-full shrink-0 z-10">
+    <div className="w-full max-w-full min-w-0 md:w-[390px] md:min-w-[320px] md:max-w-[440px] bg-card/40 border-t md:border-t-0 md:border-r border-border flex flex-col h-[50%] shrink-0 min-h-0 md:h-full z-10 overflow-hidden">
       {/* Top Action Header */}
       <div className="p-3 border-b border-border flex items-center justify-between bg-card/70 backdrop-blur-xs">
         <Button
@@ -80,11 +82,19 @@ export function EventDetailCard({
       <ScrollArea className="flex-1 px-3 py-3">
         <div className="space-y-4 pb-4">
           {/* Incident Overview Card */}
-          <Card className="p-3.5 space-y-3 bg-card/70 border-border/80 shadow-xs">
-            <div className="flex items-start justify-between gap-2">
+          <Card
+            className={cn(
+              'p-3.5 space-y-3 bg-card/70 border-border/80 shadow-xs min-w-0 max-w-full overflow-hidden',
+              isInactive && 'opacity-70 bg-card/40',
+            )}
+          >
+            <div className="flex items-start justify-between gap-2 min-w-0 max-w-full">
               <Badge
-                variant={categoryVariant}
-                className="text-xs font-bold tracking-wide uppercase px-2.5 py-0.5"
+                variant={isInactive ? 'outline' : categoryVariant}
+                className={cn(
+                  'text-xs font-bold tracking-wide uppercase px-2.5 py-0.5 min-w-0 max-w-full break-words leading-snug whitespace-normal',
+                  isInactive && 'bg-muted text-muted-foreground border-border',
+                )}
               >
                 {event.call_type}
               </Badge>
@@ -93,8 +103,18 @@ export function EventDetailCard({
             {/* Location */}
             <div className="space-y-1">
               <div className="flex items-start gap-1.5 text-xs text-muted-foreground">
-                <MapPin className="h-4 w-4 shrink-0 mt-0.5 text-primary" />
-                <span className="text-sm font-semibold text-foreground leading-snug break-words">
+                <MapPin
+                  className={cn(
+                    'h-4 w-4 shrink-0 mt-0.5',
+                    isInactive ? 'text-muted-foreground/70' : 'text-primary',
+                  )}
+                />
+                <span
+                  className={cn(
+                    'text-sm font-semibold leading-snug break-words',
+                    isInactive ? 'text-muted-foreground' : 'text-foreground',
+                  )}
+                >
                   {event.location}
                 </span>
               </div>
@@ -112,7 +132,7 @@ export function EventDetailCard({
                 variant="outline"
                 className={cn(
                   'text-[10px] font-mono px-2 py-0.5',
-                  hasCoords
+                  hasCoords && !isInactive
                     ? 'text-sky-400 border-sky-500/30 bg-sky-500/10'
                     : 'text-muted-foreground border-border',
                 )}

@@ -18,7 +18,7 @@ export function LocationEstimateBanner() {
       className="flex items-start gap-2.5 px-4 py-2 border-b border-amber-500/30 bg-amber-500/10 text-amber-200"
     >
       <TriangleAlert className="h-4 w-4 mt-0.5 shrink-0 text-amber-400" aria-hidden="true" />
-      <p className="flex-1 text-xs leading-relaxed">
+      <p className="flex-1 min-w-0 text-xs leading-relaxed break-words">
         <span className="font-semibold text-amber-300">Locations are approximate.</span>{' '}
         Addresses in dispatch data are masked for privacy, so map pins are estimated and may not
         reflect the exact incident location.

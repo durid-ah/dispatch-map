@@ -1,6 +1,6 @@
-# PR Title Format
+# PR Title & Commit Message Format
 
-When creating or updating a pull request that addresses a GitHub issue, include the issue number in the conventional commit scope:
+When writing a commit message or creating/updating a pull request that addresses a GitHub issue, include the issue number in the conventional commit scope:
 
 `<type>(#<issue-number>-<scope>): <concise description>`
 
