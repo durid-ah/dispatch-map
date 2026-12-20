@@ -174,7 +174,7 @@ export function DispatchMap({
   onSelectEvent,
   center = DEFAULT_CENTER,
   zoom = DEFAULT_ZOOM,
-  className = 'flex-1 h-full min-h-[300px] relative bg-background',
+  className = 'flex-1 min-h-0 h-full relative bg-background',
 }: DispatchMapProps) {
   const mappedEvents = useMemo(() => {
     return events.filter(
