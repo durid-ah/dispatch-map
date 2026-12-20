@@ -72,7 +72,7 @@ export function EventList({
           <Input
             type="search"
             className="pl-8 pr-8 h-8 text-xs bg-card border-border"
-            placeholder="Search by call type, address, ID..."
+            placeholder="Search by call type or address..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             aria-label="Search dispatch events"
