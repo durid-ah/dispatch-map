@@ -40,15 +40,15 @@ export function EventCard({
       onClick={handleClick}
       onKeyDown={handleKeyDown}
       className={cn(
-        'cursor-pointer p-3 transition-all hover:bg-accent/40 hover:border-slate-600 space-y-2 select-none border-border/70',
+        'cursor-pointer p-3 transition-all hover:bg-accent/40 hover:border-slate-600 space-y-2 select-none border-border/70 min-w-0 max-w-full overflow-hidden',
         isSelected &&
           'bg-accent/70 border-primary ring-1 ring-primary shadow-sm',
       )}
     >
-      <div className="flex items-center justify-between gap-2 min-w-0">
+      <div className="flex items-center justify-between gap-2 min-w-0 max-w-full">
         <Badge
           variant={categoryVariant}
-          className="max-w-[210px] min-w-0 text-[11px] font-semibold tracking-wide"
+          className="max-w-full min-w-0 text-[11px] font-semibold tracking-wide"
         >
           <span className="truncate" title={event.call_type}>
             {event.call_type}
