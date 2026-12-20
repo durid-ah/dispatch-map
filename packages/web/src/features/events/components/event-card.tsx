@@ -45,7 +45,7 @@ export function EventCard({
           'bg-accent/70 border-primary ring-1 ring-primary shadow-sm',
       )}
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2 min-w-0">
         <Badge
           variant={categoryVariant}
           className="max-w-[210px] min-w-0 text-[11px] font-semibold tracking-wide"
@@ -55,16 +55,16 @@ export function EventCard({
           </span>
         </Badge>
         <span
-          className="text-[11px] text-muted-foreground whitespace-nowrap"
+          className="text-[11px] text-muted-foreground whitespace-nowrap shrink-0"
           title={new Date(event.time_received).toLocaleString()}
         >
           {relativeTime}
         </span>
       </div>
 
-      <div className="flex items-start gap-1.5 text-xs text-muted-foreground">
+      <div className="flex items-start gap-1.5 text-xs text-muted-foreground min-w-0">
         <MapPin className="h-3.5 w-3.5 shrink-0 mt-0.5 text-muted-foreground/80" />
-        <span className="break-words text-foreground/90 font-medium leading-snug">
+        <span className="min-w-0 break-words text-foreground/90 font-medium leading-snug">
           {event.location}
         </span>
       </div>
