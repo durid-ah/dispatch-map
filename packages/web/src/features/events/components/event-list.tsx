@@ -65,16 +65,17 @@ export function EventList({
   }
 
   return (
-    <div className="w-full md:w-[390px] md:min-w-[320px] md:max-w-[440px] bg-card/40 border-r border-border flex flex-col h-full shrink-0 z-10">
+    <div className="w-full max-w-full min-w-0 md:w-[390px] md:min-w-[320px] md:max-w-[440px] bg-card/40 border-t md:border-t-0 md:border-r border-border flex flex-col h-[50%] shrink-0 min-h-0 md:h-full z-10 overflow-hidden">
       <div className="p-3 border-b border-border flex flex-col gap-2 bg-card/60">
         <div className="relative flex items-center">
           <Search className="absolute left-2.5 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
           <Input
             id="event-search"
             name="event-search"
-            type="search"
-            className="pl-8 pr-8 h-8 text-xs bg-card border-border"
-            placeholder="Search by call type, address, ID..."
+            type="text"
+            enterKeyHint="search"
+            className="pl-8 pr-9 h-8 text-xs bg-card border-border"
+            placeholder="Search by call type or address..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             aria-label="Search dispatch events"
@@ -84,7 +85,7 @@ export function EventList({
               type="button"
               variant="ghost"
               size="icon"
-              className="absolute right-1 h-6 w-6 text-muted-foreground hover:text-foreground"
+              className="absolute right-0 h-8 w-8 text-muted-foreground hover:text-foreground"
               onClick={() => setSearchQuery('')}
               aria-label="Clear search"
             >

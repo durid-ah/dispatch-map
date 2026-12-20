@@ -2,6 +2,16 @@
  * Date and category formatting utilities for dispatch events and responders.
  */
 
+export const EVENT_INACTIVE_THRESHOLD_MS = 60 * 60 * 1000
+
+export function isEventInactive(timeReceived: string): boolean {
+  const receivedMs = new Date(timeReceived).getTime()
+  if (Number.isNaN(receivedMs)) {
+    return false
+  }
+  return Date.now() - receivedMs > EVENT_INACTIVE_THRESHOLD_MS
+}
+
 export function formatRelativeTime(dateString: string): string {
   try {
     const date = new Date(dateString)
