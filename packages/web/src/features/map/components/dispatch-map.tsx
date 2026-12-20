@@ -4,6 +4,11 @@ import { MapContainer, Marker, TileLayer, useMap, useMapEvents } from 'react-lea
 import 'leaflet/dist/leaflet.css'
 import type { EventWithCoords } from '@/features/events/types/index.ts'
 import { EventMarker } from '@/features/map/components/event-marker.tsx'
+import {
+  getMarkerCategoryInfo,
+  INACTIVE_MARKER_COLOR,
+  isEventInactive,
+} from '@/lib/formatters.ts'
 
 export interface MapFocusRequest {
   latitude: number
@@ -30,15 +35,16 @@ type GeocodedEvent = EventWithCoords & { latitude: number; longitude: number }
 
 interface EventCluster {
   key: string
+  color: string
   latitude: number
   longitude: number
   events: GeocodedEvent[]
 }
 
-function createClusterIcon(count: number): L.DivIcon {
+function createClusterIcon(count: number, color: string): L.DivIcon {
   return L.divIcon({
     className: 'dispatch-marker-wrapper',
-    html: `<div class="dispatch-cluster-marker">${count}</div>`,
+    html: `<div class="dispatch-cluster-marker" style="background-color: ${color};">${count}</div>`,
     iconSize: [34, 34],
     iconAnchor: [17, 17],
   })
@@ -85,20 +91,30 @@ function ClusteredMarkers({
 
   const clusters = useMemo<EventCluster[]>(() => {
     if (zoom > MAX_CLUSTER_ZOOM) {
-      return events.map((event) => ({
-        key: `event-${event.id}`,
-        latitude: event.latitude,
-        longitude: event.longitude,
-        events: [event],
-      }))
+      return events.map((event) => {
+        const color = isEventInactive(event.time_received)
+          ? INACTIVE_MARKER_COLOR
+          : getMarkerCategoryInfo(event.call_type).color
+        return {
+          key: `event-${event.id}`,
+          color,
+          latitude: event.latitude,
+          longitude: event.longitude,
+          events: [event],
+        }
+      })
     }
 
     const result: Array<EventCluster & { px: number; py: number }> = []
     for (const event of events) {
+      const color = isEventInactive(event.time_received)
+        ? INACTIVE_MARKER_COLOR
+        : getMarkerCategoryInfo(event.call_type).color
       if (event.id === selectedEventId) {
         const pt = map.project([event.latitude, event.longitude], zoom)
         result.push({
           key: `event-${event.id}`,
+          color,
           latitude: event.latitude,
           longitude: event.longitude,
           events: [event],
@@ -111,6 +127,7 @@ function ClusteredMarkers({
       const pt = map.project([event.latitude, event.longitude], zoom)
       const match = result.find(
         (c) =>
+          c.color === color &&
           !(c.events.length === 1 && c.events[0].id === selectedEventId) &&
           Math.hypot(c.px - pt.x, c.py - pt.y) < CLUSTER_RADIUS_PX,
       )
@@ -122,10 +139,11 @@ function ClusteredMarkers({
         match.px = (match.px * n + pt.x) / (n + 1)
         match.py = (match.py * n + pt.y) / (n + 1)
         match.events.push(event)
-        match.key = `cluster-${match.events[0].id}-${match.events.length}`
+        match.key = `cluster-${match.color}-${match.events[0].id}-${match.events.length}`
       } else {
         result.push({
           key: `event-${event.id}`,
+          color,
           latitude: event.latitude,
           longitude: event.longitude,
           events: [event],
@@ -152,7 +170,8 @@ function ClusteredMarkers({
           <Marker
             key={cluster.key}
             position={[cluster.latitude, cluster.longitude]}
-            icon={createClusterIcon(cluster.events.length)}
+            icon={createClusterIcon(cluster.events.length, cluster.color)}
+            zIndexOffset={cluster.color === INACTIVE_MARKER_COLOR ? -100 : 0}
             eventHandlers={{
               click: () => {
                 map.flyTo([cluster.latitude, cluster.longitude], Math.min(zoom + 2, 18), {

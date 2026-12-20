@@ -3,6 +3,7 @@
  */
 
 export const EVENT_INACTIVE_THRESHOLD_MS = 60 * 60 * 1000
+export const INACTIVE_MARKER_COLOR = '#64748b'
 
 export function isEventInactive(timeReceived: string): boolean {
   const receivedMs = new Date(timeReceived).getTime()
@@ -109,4 +110,21 @@ export function getCallCategoryVariant(
     return 'traffic'
   }
   return 'police'
+}
+
+export function getMarkerCategoryInfo(callType: string): {
+  color: string
+  category: 'fire' | 'medical' | 'traffic' | 'police'
+} {
+  const category = getCallCategoryVariant(callType)
+  switch (category) {
+    case 'fire':
+      return { color: '#ef4444', category }
+    case 'medical':
+      return { color: '#10b981', category }
+    case 'traffic':
+      return { color: '#f59e0b', category }
+    default:
+      return { color: '#3b82f6', category }
+  }
 }
