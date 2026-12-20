@@ -55,7 +55,7 @@ export function EventDetailCard({
   const responders = respondersData?.responders ?? []
 
   return (
-    <div className="w-full max-w-full min-w-0 md:w-[390px] md:min-w-[320px] md:max-w-[440px] bg-card/40 border-t md:border-t-0 md:border-r border-border flex flex-col h-[50%] min-h-0 md:h-full md:shrink-0 z-10 overflow-hidden">
+    <div className="w-full max-w-full min-w-0 md:w-[390px] md:min-w-[320px] md:max-w-[440px] bg-card/40 border-t md:border-t-0 md:border-r border-border flex flex-col h-[50%] shrink-0 min-h-0 md:h-full z-10 overflow-hidden">
       {/* Top Action Header */}
       <div className="p-3 border-b border-border flex items-center justify-between bg-card/70 backdrop-blur-xs">
         <Button
@@ -84,15 +84,15 @@ export function EventDetailCard({
           {/* Incident Overview Card */}
           <Card
             className={cn(
-              'p-3.5 space-y-3 bg-card/70 border-border/80 shadow-xs',
+              'p-3.5 space-y-3 bg-card/70 border-border/80 shadow-xs min-w-0 max-w-full overflow-hidden',
               isInactive && 'opacity-70 bg-card/40',
             )}
           >
-            <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start justify-between gap-2 min-w-0 max-w-full">
               <Badge
                 variant={isInactive ? 'outline' : categoryVariant}
                 className={cn(
-                  'text-xs font-bold tracking-wide uppercase px-2.5 py-0.5',
+                  'text-xs font-bold tracking-wide uppercase px-2.5 py-0.5 min-w-0 max-w-full break-words leading-snug whitespace-normal',
                   isInactive && 'bg-muted text-muted-foreground border-border',
                 )}
               >
