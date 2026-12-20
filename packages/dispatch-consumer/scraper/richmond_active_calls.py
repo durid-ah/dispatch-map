@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 import httpx
 import logging
 
@@ -15,6 +16,7 @@ AS_OF_PATTERN = re.compile(
     r"As of\s+(.+?)\s+-\s+This page will refresh every 45 seconds"
 )
 EXPECTED_COLUMNS = 7
+RICHMOND_TZ = ZoneInfo("America/New_York")
 
 
 class RichmondActiveCallsError(Exception):
@@ -74,7 +76,8 @@ def _parse_as_of(soup: BeautifulSoup) -> str | None:
 
 def parse_time_received(time_received: str) -> datetime | None:
     try:
-        return datetime.strptime(time_received, "%m/%d/%Y %H:%M")
+        naive = datetime.strptime(time_received, "%m/%d/%Y %H:%M")
+        return naive.replace(tzinfo=RICHMOND_TZ).astimezone(timezone.utc)
     except ValueError as e:
         logger.error("Failed to parse time_received '%s': %s", time_received, e)
         return None
