@@ -66,6 +66,29 @@ class ApiEndpointTests(unittest.TestCase):
             s.add(evt_empty)
             s.commit()
 
+            evt_45m = Event(
+                id=3,
+                external_id="test_external_id_45m",
+                time_received=now - timedelta(minutes=45),
+                call_type="FIRE ALARM",
+                location="200 BROAD ST",
+                location_id=loc.id,
+                created_at=now,
+                updated_at=now,
+            )
+            evt_2h = Event(
+                id=4,
+                external_id="test_external_id_2h",
+                time_received=now - timedelta(hours=2),
+                call_type="ASSIST CITIZEN",
+                location="300 CARY ST",
+                location_id=loc.id,
+                created_at=now,
+                updated_at=now,
+            )
+            s.add_all([evt_45m, evt_2h])
+            s.commit()
+
             resp1 = Responder(
                 id=1,
                 event_id=evt.id,
@@ -149,6 +172,36 @@ class ApiEndpointTests(unittest.TestCase):
         self.assertEqual(data[0]["call_type"], "MEDICAL EMERGENCY")
         self.assertEqual(data[0]["latitude"], 37.54)
         self.assertEqual(data[0]["longitude"], -77.43)
+
+    def test_events_default_is_one_hour(self):
+        res = self.client.get("/events")
+        self.assertEqual(res.status_code, 200)
+        external_ids = {item["external_id"] for item in res.json()}
+        self.assertIn("test_external_id_123", external_ids)
+        self.assertIn("test_external_id_45m", external_ids)
+        self.assertNotIn("test_external_id_2h", external_ids)
+
+    def test_events_half_hour_filter(self):
+        res = self.client.get("/events?hours=0.5")
+        self.assertEqual(res.status_code, 200)
+        external_ids = {item["external_id"] for item in res.json()}
+        self.assertIn("test_external_id_123", external_ids)
+        self.assertNotIn("test_external_id_45m", external_ids)
+        self.assertNotIn("test_external_id_2h", external_ids)
+
+    def test_events_one_hour_filter(self):
+        res = self.client.get("/events?hours=1")
+        self.assertEqual(res.status_code, 200)
+        external_ids = {item["external_id"] for item in res.json()}
+        self.assertIn("test_external_id_123", external_ids)
+        self.assertIn("test_external_id_45m", external_ids)
+        self.assertNotIn("test_external_id_2h", external_ids)
+
+    def test_events_hours_validation_rejects_out_of_range(self):
+        for invalid in ("0.25", "0", "-1", "169"):
+            with self.subTest(hours=invalid):
+                res = self.client.get(f"/events?hours={invalid}")
+                self.assertEqual(res.status_code, 422)
 
     def test_get_event_responders_success(self):
         res = self.client.get("/events/test_external_id_123/responders")

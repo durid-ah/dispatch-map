@@ -33,14 +33,14 @@ The events feed exposes recent CAD calls via `GET /events` and renders a live-po
 
 ## 2. Requirements & Behavior
 
-- **Query & Ordering**: Outer-joins `Event` and `Location` (`Event.location_id == Location.id`), filters `time_received >= now(UTC) - hours` (int, default `24`, `1–168`), sorts `time_received DESC`, and retains `null` coordinates when unmapped.
+- **Query & Ordering**: Outer-joins `Event` and `Location` (`Event.location_id == Location.id`), filters `time_received >= now(UTC) - hours` (float, default `1`, `0.5–168`), sorts `time_received DESC`, and retains `null` coordinates when unmapped.
 - **Polling & Header**: `DispatchPage` defaults `hours=24`; `useEventsQuery` polls every `30s` (`refetchInterval: 30_000`, `staleTime: 30_000`, `refetchOnWindowFocus: false`, `retry: 2`). `AppHeader` shows `911 Dispatch` / `Active Emergency CAD Calls`, pulsing `LIVE` and `<count> Calls` badges, lookback `<Select>` (`6`: `Past 6 Hours`, `12`: `Past 12 Hours`, `24`: `Past 24 Hours`, `48`: `Past 48 Hours`, `168`: `Past 7 Days`; changing updates `hours` and clears `selectedEventId`), and refresh button (`refetch()`, disabled/spinning while `isFetching`).
 - **Sidebar & Cards**: `EventList` (`320–440px`; `390px` at `md`) offers case-insensitive substring search (`aria-label="Search dispatch events"`) over `call_type` and `location`, `X` clear button, count (`"{filtered} of {total} calls"` or `"{total} calls recorded"`), and scrollable `EventCard` list (`searchQuery` persists across [event-details-and-responders.md](event-details-and-responders.md) navigation).
 - **Card Rendering**: `EventCard` (`role="button"`, `tabIndex={0}`, `Enter`/`Space`, `aria-pressed={isSelected}`, `data-event-id={event.id}`) renders a wrapping category badge (`fire`, `medical`, `traffic`, `police`), relative timestamp (`toLocaleString()` tooltip), `location`, and `📍 Mapped` (both coords non-null) or `⏳ Pending`. Events older than 1 hour (`isEventInactive`) stay in chronological order with muted/greyed-out card, category badge, location, and mapped badge styling (no extra `"Inactive"` label), while retaining the selection border/ring highlight when selected.
 
 ## 3. Interfaces & Contracts
 
-- **API**: `GET /events?hours=24` -> `200 OK` (`list[EventWithCoords]`) | `422 Unprocessable Entity`.
+- **API**: `GET /events?hours=1` -> `200 OK` (`list[EventWithCoords]`) | `422 Unprocessable Entity`.
 - **Schemas**: `EventWithCoords` (`packages/api/schemas.py` -> `packages/web/src/types/api.generated.ts`).
 - **DB**: `Event`, `Location` ([architecture.md](../architecture.md)).
 - **Query Key**: `eventKeys.list({ hours })` (`['events', 'list', { hours }]`).
@@ -49,7 +49,7 @@ The events feed exposes recent CAD calls via `GET /events` and renders a live-po
 
 | Scenario | Behavior | Outcome / UX |
 |---|---|---|
-| `hours` outside `1..168` | `Query(ge=1, le=168)` rejects | `422 Unprocessable Entity` |
+| `hours` outside `0.5..168` | `Query(ge=0.5, le=168)` rejects | `422 Unprocessable Entity` |
 | Initial load (`isLoading`) | Query pending | Spinner, `"Fetching dispatch events..."` |
 | Request fails (`isError`) | Retries twice, then fails | Error, `"Retry"` (`refetch()`) |
 | Empty window | Returns `[]` | `"No incidents recorded in this timeframe"` |

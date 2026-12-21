@@ -18,10 +18,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer",
+              "type": "number",
               "maximum": 168,
-              "minimum": 1,
-              "default": 24,
+              "minimum": 0.5,
+              "default": 1,
               "title": "Hours"
             }
           }
