@@ -13,7 +13,7 @@ from schemas import (
 
 def get_recent_events_with_coords(
     session: Session,
-    hours: int = 24,
+    hours: float = 1,
 ) -> list[EventWithCoords]:
     """Fetch events received within the past `hours` with joined coordinates."""
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)

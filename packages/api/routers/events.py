@@ -13,7 +13,7 @@ router = APIRouter(tags=["events"])
 @router.get("/events", response_model=list[EventWithCoords])
 def get_recent_events(
     session: SessionDep,
-    hours: int = Query(default=24, ge=1, le=168),
+    hours: float = Query(default=1, ge=0.5, le=168),
 ) -> list[EventWithCoords]:
     return get_recent_events_with_coords(session=session, hours=hours)
 
