@@ -19,6 +19,8 @@ export interface AppHeaderProps {
 }
 
 const TIME_OPTIONS = [
+  { label: 'Past 30 Minutes', value: 0.5 },
+  { label: 'Past 1 Hour', value: 1 },
   { label: 'Past 6 Hours', value: 6 },
   { label: 'Past 12 Hours', value: 12 },
   { label: 'Past 24 Hours', value: 24 },
@@ -27,7 +29,7 @@ const TIME_OPTIONS = [
 ]
 
 export function AppHeader({
-  hours = 24,
+  hours = 1,
   onHoursChange,
   isFetching = false,
   onRefresh,
@@ -78,7 +80,7 @@ export function AppHeader({
             onValueChange={(val) => onHoursChange?.(Number(val))}
           >
             <SelectTrigger
-              className="w-[132px] sm:w-[145px] h-8 text-xs bg-card border-border"
+              className="w-[148px] sm:w-[155px] h-8 text-xs bg-card border-border"
               aria-label="Time Range"
             >
               <SelectValue placeholder="Select range" />

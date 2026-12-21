@@ -8,7 +8,7 @@ import type { EventWithCoords } from '@/features/events/types/index.ts'
 import { DispatchMap, type MapFocusRequest } from '@/features/map/components/dispatch-map.tsx'
 
 export function DispatchPage() {
-  const [hours, setHours] = useState(24)
+  const [hours, setHours] = useState(1)
   const [selectedEventId, setSelectedEventId] = useState<number | null>(null)
   const [focusRequest, setFocusRequest] = useState<MapFocusRequest | null>(null)
 
