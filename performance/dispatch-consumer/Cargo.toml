@@ -7,12 +7,26 @@ description = "Polls Richmond active calls, groups events/responders, geocodes l
 publish = false
 
 [dependencies]
+dotenvy = "0.15"
 hex = "0.4"
 jiff = "0.2"
 regex = "1"
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls",
+    "json",
+] }
 scraper = "0.29"
+serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 thiserror = "2.0"
+tracing = "0.1"
 
 [dev-dependencies]
 csv = "1"
+tokio = { version = "1.38", features = [
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "io-util",
+    "time",
+] }

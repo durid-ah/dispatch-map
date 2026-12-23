@@ -1,15 +1,19 @@
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use jiff::Timestamp;
 use jiff::civil::DateTime as CivilDateTime;
 use jiff::tz::TimeZone;
 use regex::Regex;
+use reqwest::Client;
 use scraper::{ElementRef, Html, Selector};
 use thiserror::Error;
+use tracing::info;
 
 use crate::models::ActiveCall;
 
 pub const EXPECTED_COLUMNS: usize = 7;
+pub const SCRAPER_TIMEOUT: Duration = Duration::from_secs(30);
 
 static AS_OF_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"As of\s+(.+?)\s+-\s+This page will refresh every 45 seconds")
@@ -31,12 +35,50 @@ static TD_SELECTOR: LazyLock<Selector> =
 static HEADER_SELECTOR: LazyLock<Selector> =
     LazyLock::new(|| Selector::parse("p.fs-6").expect("valid header selector"));
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Error)]
 pub enum ScrapeError {
     #[error("Active calls table not found in response")]
     TableNotFound,
     #[error("Active calls table body not found in response")]
     TbodyNotFound,
+    #[error("HTTP request failed: {0}")]
+    Http(#[from] reqwest::Error),
+}
+
+/// Reusable HTTP client for fetching and parsing Richmond active calls HTML.
+#[derive(Debug, Clone)]
+pub struct ScraperClient {
+    client: Client,
+    url: String,
+}
+
+impl ScraperClient {
+    pub fn new(url: impl Into<String>, user_agent: &str) -> Result<Self, ScrapeError> {
+        let client = Client::builder()
+            .user_agent(user_agent)
+            .timeout(SCRAPER_TIMEOUT)
+            .build()?;
+
+        Ok(Self {
+            client,
+            url: url.into(),
+        })
+    }
+
+    pub async fn fetch_active_calls(
+        &self,
+    ) -> Result<(Vec<ActiveCall>, Option<String>), ScrapeError> {
+        let response = self
+            .client
+            .get(&self.url)
+            .send()
+            .await?
+            .error_for_status()?;
+        let html = response.text().await?;
+        let (calls, as_of) = parse_active_calls_html(&html)?;
+        info!(count = calls.len(), as_of = ?as_of, "Fetched active calls");
+        Ok((calls, as_of))
+    }
 }
 
 /// Parses Richmond active calls HTML into flat `ActiveCall` rows and an optional "As of" header.
