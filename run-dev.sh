@@ -21,7 +21,7 @@ Usage: ./run-dev.sh <command> [args...]
 Development Commands:
   api                  Run FastAPI in dev mode (packages/api)
   web                  Run the Vite frontend (packages/web)
-  consumer             Run the dispatch consumer (packages/dispatch-consumer)
+  consumer             Run the Rust dispatch consumer (performance/dispatch-consumer)
   transcriber          Run the Rust radio transcriber (performance/radio-transcriber)
   transcriber:models   Fetch and SHA-256-verify radio transcriber model weights
   docker               Run all services in Docker Compose (dev mode)
@@ -63,8 +63,8 @@ case "$TARGET" in
     ;;
 
   consumer)
-    log_info "Starting dispatch consumer..."
-    exec uv run --directory packages/dispatch-consumer python main.py "$@"
+    log_info "Starting dispatch consumer (Rust)..."
+    exec cargo run --manifest-path performance/Cargo.toml -p dispatch-consumer -- "$@"
     ;;
 
   transcriber|radio-transcriber)
@@ -103,18 +103,20 @@ case "$TARGET" in
     ;;
 
   spec:verify)
-    log_info "1/6: Validating living specifications..."
+    log_info "1/7: Validating living specifications..."
     uv run python scripts/check_specs.py
-    log_info "2/6: Running Python API tests..."
+    log_info "2/7: Running Python API tests..."
     uv run python -m unittest discover packages/api/tests
-    log_info "3/6: Running DB model contract tests..."
+    log_info "3/7: Running DB model contract tests..."
     uv run python -m unittest discover packages/db/tests
-    log_info "4/6: Running Consumer parser fixture tests..."
+    log_info "4/7: Running Python consumer parser fixture tests..."
     uv run python -m unittest discover packages/dispatch-consumer/tests
-    log_info "5/6: Checking OpenAPI schema & TypeScript contract sync..."
+    log_info "5/7: Running Rust dispatch-consumer tests..."
+    cargo test --manifest-path performance/Cargo.toml -p dispatch-consumer
+    log_info "6/7: Checking OpenAPI schema & TypeScript contract sync..."
     uv run python packages/api/export_openapi.py
     npm run typegen:check --prefix packages/web
-    log_info "6/6: Running frontend build & linter..."
+    log_info "7/7: Running frontend build & linter..."
     npm run build --prefix packages/web
     npm run lint --prefix packages/web
     echo ""
