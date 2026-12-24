@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use sha2::{Digest, Sha256};
 
 /// Canonical status progression order for emergency responders.
@@ -65,7 +65,7 @@ pub struct GroupedResponder {
 pub struct GroupedEvent {
     pub external_id: String,
     pub time_received: String,
-    pub parsed_time: Option<DateTime<Utc>>,
+    pub parsed_time: Option<Timestamp>,
     pub call_type: String,
     pub location: String,
     pub responders: Vec<GroupedResponder>,

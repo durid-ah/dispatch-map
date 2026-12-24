@@ -1,7 +1,8 @@
 use std::sync::LazyLock;
 
-use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
-use chrono_tz::America::New_York;
+use jiff::Timestamp;
+use jiff::civil::DateTime as CivilDateTime;
+use jiff::tz::TimeZone;
 use regex::Regex;
 use scraper::{ElementRef, Html, Selector};
 use thiserror::Error;
@@ -106,8 +107,9 @@ fn parse_as_of(document: &Html) -> Option<String> {
 }
 
 /// Parses a Richmond local timestamp (`"%m/%d/%Y %H:%M"` in `America/New_York`) into UTC.
-pub fn parse_time_received(time_received: &str) -> Option<DateTime<Utc>> {
-    let naive = NaiveDateTime::parse_from_str(time_received.trim(), "%m/%d/%Y %H:%M").ok()?;
-    let local = New_York.from_local_datetime(&naive).earliest()?;
-    Some(local.to_utc())
+pub fn parse_time_received(time_received: &str) -> Option<Timestamp> {
+    let naive = CivilDateTime::strptime("%m/%d/%Y %H:%M", time_received.trim()).ok()?;
+    let tz = TimeZone::get("America/New_York").ok()?;
+    let zoned = tz.to_ambiguous_zoned(naive).earlier().ok()?;
+    Some(zoned.timestamp())
 }

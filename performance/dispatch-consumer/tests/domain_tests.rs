@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use chrono::{TimeZone, Utc};
 use dispatch_consumer::geocoder::{NegativeCache, normalize_location_query};
 use dispatch_consumer::models::{ActiveCall, compute_external_id, status_order};
 use dispatch_consumer::parser::{group_by_external_id, parse_active_calls};
 use dispatch_consumer::scraper::{ScrapeError, parse_active_calls_html, parse_time_received};
+use jiff::Timestamp;
 
 fn sample_call(status: &str) -> ActiveCall {
     ActiveCall {
@@ -42,13 +42,13 @@ fn parse_time_received_handles_edt_est_and_invalid() {
     // Summer (EDT, UTC-4)
     assert_eq!(
         parse_time_received("07/04/2026 14:50"),
-        Some(Utc.with_ymd_and_hms(2026, 7, 4, 18, 50, 0).unwrap())
+        Some("2026-07-04T18:50:00Z".parse::<Timestamp>().unwrap())
     );
 
     // Winter (EST, UTC-5)
     assert_eq!(
         parse_time_received("12/20/2026 17:42"),
-        Some(Utc.with_ymd_and_hms(2026, 12, 20, 22, 42, 0).unwrap())
+        Some("2026-12-20T22:42:00Z".parse::<Timestamp>().unwrap())
     );
 
     assert_eq!(parse_time_received("invalid-date-string"), None);
