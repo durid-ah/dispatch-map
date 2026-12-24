@@ -45,7 +45,7 @@ Ingestion ([active-calls-ingestion.md](active-calls-ingestion.md)) deduplicates 
 
 ## 3. Interfaces & Contracts
 
-- **Config**: `NOMINATIM_URL` (default `http://localhost:8091/search`; Docker: `http://host.docker.internal:8091/search`), `GEOCODE_CITY` (default `"Richmond, VA"`), `USER_AGENT` (fallback `"dispatch-map/0.1"`).
+- **Config**: `NOMINATIM_URL` (default `http://localhost:8091/search`; Docker: `http://nominatim-api:8080/search`), `GEOCODE_CITY` (default `"Richmond, VA"`), `USER_AGENT` (fallback `"dispatch-map/0.1"`).
 - **Database**: `locations` ([architecture.md](../architecture.md)): `raw_text` (`UNIQUE`), nullable `latitude`/`longitude` (`double precision`), `created_at`, `updated_at`.
 
 ## 4. Edge Cases & Failure Modes

@@ -10,16 +10,19 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-dispatch}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dispatch}
       POSTGRES_DB: ${POSTGRES_DB:-dispatch_map}
+      NOMINATIM_PASSWORD: ${NOMINATIM_PASSWORD:-nominatim}
     ports:
       - "${POSTGRES_PORT:-5430}:5432"
     volumes:
       - dispatch_map_pgdata:/var/lib/postgresql
+      - ${NOMINATIM_DUMP:-./nominatim.dump}:/docker-entrypoint-initdb.d/dump/nominatim.dump:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dispatch} -d ${POSTGRES_DB:-dispatch_map}"]
       interval: 5s
       timeout: 5s
-      retries: 5
-      start_period: 5s
+      retries: 30
+      start_period: 10s
+    shm_size: "1g"
     restart: unless-stopped
 
   # ----------------------------------------------------------------------------
@@ -57,6 +60,24 @@ services:
     restart: unless-stopped
 
   # ----------------------------------------------------------------------------
+  # Nominatim Geocoder API (nominatim-api ASGI from durid-ah/geocoder)
+  # ----------------------------------------------------------------------------
+  nominatim-api:
+    build:
+      context: https://github.com/durid-ah/geocoder.git#main:docker/api
+      dockerfile: Dockerfile
+      args:
+        NOMINATIM_VERSION: ${NOMINATIM_VERSION:-5.3}
+    environment:
+      NOMINATIM_DATABASE_DSN: pgsql:dbname=nominatim;user=nominatim;password=${NOMINATIM_PASSWORD:-nominatim};host=db;port=5432
+    ports:
+      - "${NOMINATIM_PORT:-8091}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ----------------------------------------------------------------------------
   # Dispatch Consumer Service (Rust production background worker)
   # ----------------------------------------------------------------------------
   consumer:
@@ -68,17 +89,17 @@ services:
       ENV: PROD
       ACTIVE_CALLS_URL: ${ACTIVE_CALLS_URL:-https://apps.richmondgov.com/applications/activecalls/Home/ActiveCalls}
       USER_AGENT: ${USER_AGENT:-Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/117.0}
-      NOMINATIM_URL: ${NOMINATIM_URL:-http://host.docker.internal:8091/search}
+      NOMINATIM_URL: ${NOMINATIM_URL:-http://nominatim-api:8080/search}
       GEOCODE_CITY: ${GEOCODE_CITY:-Richmond, VA}
       POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-45}
       RUST_LOG: ${RUST_LOG:-info}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     depends_on:
       db:
         condition: service_healthy
       migrations:
         condition: service_completed_successfully
+      nominatim-api:
+        condition: service_started
     restart: unless-stopped
 
 volumes:
