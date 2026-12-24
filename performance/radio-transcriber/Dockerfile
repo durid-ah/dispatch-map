@@ -5,7 +5,7 @@
 # ------------------------------------------------------------------------------
 # Stage 1: Rust builder (release binary)
 # ------------------------------------------------------------------------------
-FROM rust:1-slim-bookworm AS builder
+FROM rust:1-slim-trixie AS builder
 
 # Native toolchain for whisper-rs (whisper.cpp via cmake + bindgen/libclang)
 # and TLS roots for the `ort` ONNX Runtime binary download at build time.
@@ -46,7 +46,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # ------------------------------------------------------------------------------
 # Stage 2: Runtime image with FFmpeg
 # ------------------------------------------------------------------------------
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
