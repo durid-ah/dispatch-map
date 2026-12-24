@@ -38,8 +38,8 @@ Every file in `docs/specs/features/` must appear in this table (enforced by `./r
 
 | Feature | Spec File | Status | Packages | Summary |
 |---|---|---|---|---|
-| `active-calls-ingestion` | [active-calls-ingestion.md](features/active-calls-ingestion.md) | `active` | `packages/db`, `packages/dispatch-consumer`, `packages/migrations` | Polls Richmond active calls HTML, groups responders by `external_id`, and records monotonic status progressions |
-| `location-geocoding` | [location-geocoding.md](features/location-geocoding.md) | `active` | `packages/db`, `packages/dispatch-consumer` | Normalizes CAD location text and caches bounded Nominatim coordinates in PostgreSQL |
+| `active-calls-ingestion` | [active-calls-ingestion.md](features/active-calls-ingestion.md) | `active` | `packages/db`, `performance/dispatch-consumer`, `packages/migrations` | Polls Richmond active calls HTML in Rust, groups responders by `external_id`, and records monotonic status progressions |
+| `location-geocoding` | [location-geocoding.md](features/location-geocoding.md) | `active` | `packages/db`, `performance/dispatch-consumer` | Normalizes CAD location text and caches bounded Nominatim coordinates in PostgreSQL with a 24h TTL negative cache |
 | `events-feed` | [events-feed.md](features/events-feed.md) | `active` | `packages/api`, `packages/web`, `packages/db` | Serves `GET /events` and renders the live-polling, time-windowed, searchable incident sidebar |
 | `interactive-map` | [interactive-map.md](features/interactive-map.md) | `active` | `packages/web` | Plots geocoded calls on a Leaflet map with category-colored markers and camera sync |
 | `event-details-and-responders` | [event-details-and-responders.md](features/event-details-and-responders.md) | `active` | `packages/api`, `packages/web`, `packages/db` | Serves `GET /events/{external_id}/responders` and displays incident metadata with responder status timelines |

@@ -8,9 +8,9 @@ This document is the canonical cross-cutting reference for **dispatch-map**, cov
 
 ```mermaid
 flowchart LR
-    Source["Richmond Active Calls HTML"] -->|"45s poll (httpx + BeautifulSoup)"| Consumer["packages/dispatch-consumer"]
+    Source["Richmond Active Calls HTML"] -->|"45s poll (reqwest + scraper)"| Consumer["performance/dispatch-consumer (Rust)"]
     Consumer <-->|"Nominatim HTTP search"| Nominatim["Nominatim Geocoder"]
-    Consumer -->|"SQLModel upsert"| DB[("PostgreSQL")]
+    Consumer -->|"sqlx PgPool upsert"| DB[("PostgreSQL")]
     Migrations["packages/migrations (Alembic)"] -->|"Schema & revisions"| DB
     DB -->|"SQLModel queries"| API["packages/api (FastAPI)"]
     API -->|"GET /events, GET /events/{external_id}/responders"| Web["packages/web (React 19 + Leaflet)"]
@@ -28,10 +28,10 @@ flowchart LR
 |---|---|---|
 | `packages/db` | Shared SQLModel ORM tables, domain constants (`STATUS_ORDER`), and deterministic `compute_external_id` helper | Python 3.14+, SQLModel, SQLAlchemy |
 | `packages/migrations` | Authoritative PostgreSQL schema migrations | Alembic, SQLAlchemy |
-| `packages/dispatch-consumer` | Background worker that polls Richmond active calls, groups events/responders, geocodes locations, and persists updates | `httpx`, `beautifulsoup4`, SQLModel |
+| `packages/dispatch-consumer` | Legacy Python consumer retained temporarily until live Rust cutover verification completes | `httpx`, `beautifulsoup4`, SQLModel |
 | `packages/api` | REST API server and production single-port SPA static host | FastAPI, SQLModel, Uvicorn |
 | `packages/web` | Interactive emergency dispatch map and call/responder inspector | React 19, TypeScript, Vite, Tailwind CSS v4, Radix UI, TanStack Query, Leaflet |
-| `performance/` | Rust Cargo workspace (`resolver = "3"`) containing `radio-transcriber`, a 3-stage FFmpeg PCM ingestion, Silero VAD v5 segmentation, and embedded Whisper STT service (see [radio-transcriber.md](features/radio-transcriber.md)) | Rust, Tokio, `ort`, `whisper-rs`, `reqwest`, FFmpeg |
+| `performance/` | Rust Cargo workspace (`resolver = "3"`) containing `dispatch-consumer` (active calls worker) and `radio-transcriber` (FFmpeg PCM, Silero VAD v5, Whisper STT; see [radio-transcriber.md](features/radio-transcriber.md)) | Rust, Tokio, `sqlx`, `reqwest`, `scraper`, `ort`, `whisper-rs` |
 
 ---
 

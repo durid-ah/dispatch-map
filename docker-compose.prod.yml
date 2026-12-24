@@ -57,13 +57,12 @@ services:
     restart: unless-stopped
 
   # ----------------------------------------------------------------------------
-  # Dispatch Consumer Service (Production background worker)
+  # Dispatch Consumer Service (Rust production background worker)
   # ----------------------------------------------------------------------------
   consumer:
     build:
       context: .
-      dockerfile: packages/dispatch-consumer/Dockerfile
-      target: production
+      dockerfile: performance/dispatch-consumer/Dockerfile
     environment:
       DB_URL: postgresql://${POSTGRES_USER:-dispatch}:${POSTGRES_PASSWORD:-dispatch}@db:5432/${POSTGRES_DB:-dispatch_map}
       ENV: PROD
@@ -71,6 +70,8 @@ services:
       USER_AGENT: ${USER_AGENT:-Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/117.0}
       NOMINATIM_URL: ${NOMINATIM_URL:-http://host.docker.internal:8091/search}
       GEOCODE_CITY: ${GEOCODE_CITY:-Richmond, VA}
+      POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-45}
+      RUST_LOG: ${RUST_LOG:-info}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
