@@ -1,0 +1,18 @@
+[package]
+name = "dispatch-consumer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Polls Richmond active calls, groups events/responders, geocodes locations, and persists updates to PostgreSQL"
+publish = false
+
+[dependencies]
+hex = "0.4"
+jiff = "0.2"
+regex = "1"
+scraper = "0.29"
+sha2 = "0.10"
+thiserror = "2.0"
+
+[dev-dependencies]
+csv = "1"
