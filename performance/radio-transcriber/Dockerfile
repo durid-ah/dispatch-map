@@ -29,6 +29,8 @@ WORKDIR /app/performance
 COPY performance/Cargo.toml performance/Cargo.lock ./
 COPY performance/radio-transcriber/Cargo.toml ./radio-transcriber/Cargo.toml
 COPY performance/radio-transcriber/src ./radio-transcriber/src
+COPY performance/dispatch-consumer/Cargo.toml ./dispatch-consumer/Cargo.toml
+COPY performance/dispatch-consumer/src ./dispatch-consumer/src
 
 # Build, then stage the binary plus any ONNX Runtime shared libraries copied
 # next to it by `ort`'s `copy-dylibs` feature (target dir is a cache mount, so
