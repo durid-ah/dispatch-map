@@ -176,14 +176,14 @@ fn parse_active_calls_html_extracts_rows_and_as_of_and_skips_bad_rows() {
 
 #[test]
 fn parse_active_calls_html_errors_when_table_or_tbody_missing() {
-    assert_eq!(
+    assert!(matches!(
         parse_active_calls_html("<html><body><p>Empty</p></body></html>"),
         Err(ScrapeError::TableNotFound)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         parse_active_calls_html(r#"<table id="tblActiveCallsListing"></table>"#),
         Err(ScrapeError::TbodyNotFound)
-    );
+    ));
 }
 
 #[test]

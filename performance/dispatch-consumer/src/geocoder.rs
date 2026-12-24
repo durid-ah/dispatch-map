@@ -1,10 +1,18 @@
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use regex::{Captures, Regex};
+use reqwest::Client;
+use reqwest::header::{ACCEPT_LANGUAGE, HeaderMap, HeaderValue};
+use serde::Deserialize;
+use thiserror::Error;
+use tracing::{error, info, warn};
 
 pub const DEFAULT_USER_AGENT: &str = "dispatch-map/0.1";
+
+/// Default timeout for Nominatim HTTP requests.
+pub const NOMINATIM_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Richmond, VA metro bounding box: west, north, east, south.
 pub const RICHMOND_VIEWBOX: &str = "-77.65,37.65,-77.25,37.40";
@@ -177,5 +185,141 @@ impl NegativeCache {
         }
 
         self.entries.insert(query, now);
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum GeocodeError {
+    #[error("Failed to build Nominatim HTTP client: {0}")]
+    ClientBuild(#[from] reqwest::Error),
+}
+
+#[derive(Debug, Deserialize)]
+struct NominatimResult {
+    lat: String,
+    lon: String,
+}
+
+/// Reusable async Nominatim client with a bounded 24h TTL negative cache.
+#[derive(Debug)]
+pub struct NominatimClient {
+    client: Client,
+    nominatim_url: String,
+    geocode_city: String,
+    negative_cache: Mutex<NegativeCache>,
+}
+
+impl NominatimClient {
+    pub fn new(
+        nominatim_url: impl Into<String>,
+        geocode_city: impl Into<String>,
+        user_agent: &str,
+    ) -> Result<Self, GeocodeError> {
+        Self::with_options(
+            nominatim_url,
+            geocode_city,
+            user_agent,
+            NOMINATIM_TIMEOUT,
+            NegativeCache::default(),
+        )
+    }
+
+    pub fn with_options(
+        nominatim_url: impl Into<String>,
+        geocode_city: impl Into<String>,
+        user_agent: &str,
+        timeout: Duration,
+        negative_cache: NegativeCache,
+    ) -> Result<Self, GeocodeError> {
+        let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT_LANGUAGE, HeaderValue::from_static("en"));
+
+        let ua = if user_agent.trim().is_empty() {
+            DEFAULT_USER_AGENT
+        } else {
+            user_agent
+        };
+
+        let client = Client::builder()
+            .user_agent(ua)
+            .default_headers(headers)
+            .timeout(timeout)
+            .build()?;
+
+        Ok(Self {
+            client,
+            nominatim_url: nominatim_url.into(),
+            geocode_city: geocode_city.into(),
+            negative_cache: Mutex::new(negative_cache),
+        })
+    }
+
+    fn cache(&self) -> MutexGuard<'_, NegativeCache> {
+        self.negative_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn is_negatively_cached(&self, raw_text: &str) -> bool {
+        let query = normalize_location_query(raw_text, &self.geocode_city);
+        if query.is_empty() {
+            return false;
+        }
+        self.cache().contains(&query)
+    }
+
+    /// Geocodes a raw CAD location string via Nominatim.
+    ///
+    /// Empty HTTP `200 OK` responses are stored in the negative cache.
+    /// Transient HTTP errors, timeouts, and invalid JSON are never cached.
+    pub async fn geocode_location(&self, raw_text: &str) -> Option<(f64, f64)> {
+        let query = normalize_location_query(raw_text, &self.geocode_city);
+        if query.is_empty() || self.cache().contains(&query) {
+            return None;
+        }
+
+        let response = match self
+            .client
+            .get(&self.nominatim_url)
+            .query(&[
+                ("q", query.as_str()),
+                ("format", "json"),
+                ("limit", "1"),
+                ("countrycodes", "us"),
+                ("viewbox", RICHMOND_VIEWBOX),
+                ("bounded", "1"),
+            ])
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+        {
+            Ok(resp) => resp,
+            Err(err) => {
+                error!(query = %query, error = %err, "Nominatim request failed");
+                return None;
+            }
+        };
+
+        let results: Vec<NominatimResult> = match response.json().await {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                error!(query = %query, error = %err, "Invalid Nominatim JSON response");
+                return None;
+            }
+        };
+
+        let Some(first) = results.first() else {
+            self.cache().insert(query.clone());
+            warn!(raw_text = %raw_text, query = %query, "No Nominatim match");
+            return None;
+        };
+
+        let (Ok(lat), Ok(lon)) = (first.lat.parse::<f64>(), first.lon.parse::<f64>()) else {
+            error!(raw_text = %raw_text, lat = %first.lat, lon = %first.lon, "Invalid Nominatim coordinates");
+            return None;
+        };
+
+        info!(raw_text = %raw_text, lat, lon, "Geocoded location");
+        Some((lat, lon))
     }
 }
