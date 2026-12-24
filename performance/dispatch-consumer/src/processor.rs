@@ -1,10 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use sqlx::{PgPool, Postgres, Transaction};
 use thiserror::Error;
 use tracing::{info, warn};
 
-use crate::db::{self, EventRow, LocationRow, ResponderRow};
+use crate::db::{self, EventRow, ResponderRow};
 use crate::geocoder::NominatimClient;
 use crate::models::{GroupedEvent, GroupedResponder, status_order};
 
@@ -53,20 +53,18 @@ pub async fn process_grouped_events(
             .map(|row| (row.external_id.trim().to_string(), row))
             .collect();
 
-    let existing_locations: HashMap<String, LocationRow> =
+    let geocoded_locations: HashSet<String> =
         db::get_locations_by_raw_text(pool, &unique_locations)
             .await?
             .into_iter()
-            .map(|row| (row.raw_text.clone(), row))
+            .filter(|loc| loc.latitude.is_some() && loc.longitude.is_some())
+            .map(|loc| loc.raw_text)
             .collect();
 
     // 2. Geocode locations missing coordinates outside any DB transaction.
     let mut resolved_coords: HashMap<String, (f64, f64)> = HashMap::new();
     for raw_text in &unique_locations {
-        let already_geocoded = existing_locations
-            .get(raw_text)
-            .is_some_and(|loc| loc.latitude.is_some() && loc.longitude.is_some());
-        if already_geocoded {
+        if geocoded_locations.contains(raw_text) {
             continue;
         }
 
@@ -131,23 +129,22 @@ async fn handle_existing_event(
     grouped_event: &GroupedEvent,
     summary: &mut ProcessSummary,
 ) -> Result<(), sqlx::Error> {
-    let by_key: HashMap<(String, String, String), ResponderRow> =
-        db::get_responders_for_event(tx, event.id)
-            .await?
-            .into_iter()
-            .map(|r| {
-                (
-                    (r.unit.clone(), r.agency.clone(), r.dispatch_area.clone()),
-                    r,
-                )
-            })
-            .collect();
+    let responders = db::get_responders_for_event(tx, event.id).await?;
+    let by_key: HashMap<(&str, &str, &str), &ResponderRow> = responders
+        .iter()
+        .map(|r| {
+            (
+                (r.unit.as_str(), r.agency.as_str(), r.dispatch_area.as_str()),
+                r,
+            )
+        })
+        .collect();
 
     for responder_group in &grouped_event.responders {
         let key = (
-            responder_group.unit.clone(),
-            responder_group.agency.clone(),
-            responder_group.dispatch_area.clone(),
+            responder_group.unit.as_str(),
+            responder_group.agency.as_str(),
+            responder_group.dispatch_area.as_str(),
         );
         if let Some(responder) = by_key.get(&key) {
             update_existing_responder(tx, grouped_event, responder, responder_group, summary)
@@ -167,15 +164,13 @@ async fn update_existing_responder(
     responder_group: &GroupedResponder,
     summary: &mut ProcessSummary,
 ) -> Result<(), sqlx::Error> {
+    let mut current_max_order = db::latest_status(tx, responder.id)
+        .await?
+        .map(|row| row.status_order);
+
     for status in &responder_group.statuses {
         let order = status_order(status);
-        let latest = db::latest_status(tx, responder.id).await?;
-        let should_append = match latest {
-            None => true,
-            Some(ref row) => row.status_order < order,
-        };
-
-        if should_append {
+        if current_max_order.is_none_or(|max| max < order) {
             info!(
                 call_type = %grouped_event.call_type,
                 unit = %responder_group.unit,
@@ -184,6 +179,7 @@ async fn update_existing_responder(
                 "Appending responder status event"
             );
             db::create_status_event(tx, responder.id, status, order).await?;
+            current_max_order = Some(order);
             summary.status_events_created += 1;
         }
     }
