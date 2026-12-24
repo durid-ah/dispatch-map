@@ -7,6 +7,7 @@ description = "Polls Richmond active calls, groups events/responders, geocodes l
 publish = false
 
 [dependencies]
+anyhow = "1.0"
 dotenvy = "0.15"
 hex = "0.4"
 jiff = "0.2"
@@ -26,7 +27,14 @@ sqlx = { version = "0.8", default-features = false, features = [
     "derive",
 ] }
 thiserror = "2.0"
+tokio = { version = "1.38", features = [
+    "rt-multi-thread",
+    "macros",
+    "signal",
+    "time",
+] }
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
 csv = "1"
@@ -35,5 +43,6 @@ tokio = { version = "1.38", features = [
     "macros",
     "net",
     "io-util",
+    "signal",
     "time",
 ] }
