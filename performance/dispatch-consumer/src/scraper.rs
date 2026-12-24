@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::America::New_York;
 use regex::Regex;
-use scraper::{Html, Selector};
+use scraper::{ElementRef, Html, Selector};
 use thiserror::Error;
 
 use crate::models::ActiveCall;
@@ -56,44 +56,49 @@ pub fn parse_active_calls_html(
 
     let mut calls = Vec::new();
     for row in tbody.select(&TR_SELECTOR) {
-        let cells: Vec<String> = row
-            .select(&TD_SELECTOR)
-            .map(|cell| {
-                cell.text()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .collect();
+        let cells: Vec<String> = row.select(&TD_SELECTOR).map(element_text).collect();
 
-        if cells.len() != EXPECTED_COLUMNS {
+        let Ok(
+            [
+                time_received,
+                agency,
+                dispatch_area,
+                unit,
+                call_type,
+                location,
+                status,
+            ],
+        ) = <[String; EXPECTED_COLUMNS]>::try_from(cells)
+        else {
             continue;
-        }
+        };
 
-        let mut iter = cells.into_iter();
         calls.push(ActiveCall {
-            time_received: iter.next().unwrap_or_default(),
-            agency: iter.next().unwrap_or_default(),
-            dispatch_area: iter.next().unwrap_or_default(),
-            unit: iter.next().unwrap_or_default(),
-            call_type: iter.next().unwrap_or_default(),
-            location: iter.next().unwrap_or_default(),
-            status: iter.next().unwrap_or_default(),
+            time_received,
+            agency,
+            dispatch_area,
+            unit,
+            call_type,
+            location,
+            status,
         });
     }
 
     Ok((calls, as_of))
 }
 
-fn parse_as_of(document: &Html) -> Option<String> {
-    let header = document.select(&HEADER_SELECTOR).next()?;
-    let text = header
+fn element_text(element: ElementRef<'_>) -> String {
+    element
         .text()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" ")
+}
+
+fn parse_as_of(document: &Html) -> Option<String> {
+    let header = document.select(&HEADER_SELECTOR).next()?;
+    let text = element_text(header);
     AS_OF_PATTERN
         .captures(&text)
         .and_then(|caps| caps.get(1))

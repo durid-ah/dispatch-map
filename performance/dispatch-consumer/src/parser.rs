@@ -6,9 +6,9 @@ use crate::scraper::parse_time_received;
 type DedupeKey<'a> = (String, &'a str, &'a str, &'a str, &'a str);
 type ResponderKey<'a> = (&'a str, &'a str, &'a str);
 
-/// Groups flat active call rows by `external_id`, deduplicating exact rows.
+/// Groups flat active call rows by sorted `external_id`, deduplicating exact rows.
 ///
-/// Preserves first-seen order of events and rows within each event.
+/// Preserves first-seen order of rows within each event.
 pub fn group_by_external_id(calls: &[ActiveCall]) -> BTreeMap<String, Vec<&ActiveCall>> {
     let mut grouped: BTreeMap<String, Vec<&ActiveCall>> = BTreeMap::new();
     let mut seen: HashSet<DedupeKey<'_>> = HashSet::new();
@@ -45,7 +45,6 @@ pub fn parse_active_calls(calls: &[ActiveCall]) -> BTreeMap<String, GroupedEvent
 
         let mut responder_indices: HashMap<ResponderKey<'_>, usize> = HashMap::new();
         let mut responders: Vec<GroupedResponder> = Vec::new();
-        let mut seen_statuses: Vec<HashSet<&str>> = Vec::new();
 
         for call in &event_calls {
             let key: ResponderKey<'_> = (
@@ -62,11 +61,10 @@ pub fn parse_active_calls(calls: &[ActiveCall]) -> BTreeMap<String, GroupedEvent
                     dispatch_area: call.dispatch_area.clone(),
                     statuses: Vec::new(),
                 });
-                seen_statuses.push(HashSet::new());
                 next
             });
 
-            if seen_statuses[idx].insert(call.status.as_str()) {
+            if !responders[idx].statuses.contains(&call.status) {
                 responders[idx].statuses.push(call.status.clone());
             }
         }

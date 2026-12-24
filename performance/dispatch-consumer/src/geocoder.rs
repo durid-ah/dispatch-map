@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -59,41 +58,41 @@ pub fn normalize_location_query(raw_text: &str, geocode_city: &str) -> String {
     normalized
 }
 
-fn expand_token(token: &str) -> Cow<'_, str> {
-    let key = token.trim_end_matches('.').to_ascii_uppercase();
-    let expanded = match key.as_str() {
-        // Directionals
-        "N" => Some("North"),
-        "S" => Some("South"),
-        "E" => Some("East"),
-        "W" => Some("West"),
-        "NE" => Some("Northeast"),
-        "NW" => Some("Northwest"),
-        "SE" => Some("Southeast"),
-        "SW" => Some("Southwest"),
-        // Street suffixes
-        "ST" => Some("Street"),
-        "AVE" => Some("Avenue"),
-        "RD" => Some("Road"),
-        "BLVD" => Some("Boulevard"),
-        "DR" => Some("Drive"),
-        "LN" => Some("Lane"),
-        "CT" => Some("Court"),
-        "PL" => Some("Place"),
-        "CIR" => Some("Circle"),
-        "TER" => Some("Terrace"),
-        "PKWY" => Some("Parkway"),
-        "HWY" => Some("Highway"),
-        "TPKE" | "TP" => Some("Turnpike"),
-        "EXPY" => Some("Expressway"),
-        "ALY" => Some("Alley"),
-        _ => None,
-    };
+const TOKEN_EXPANSIONS: &[(&str, &str)] = &[
+    // Directionals
+    ("N", "North"),
+    ("S", "South"),
+    ("E", "East"),
+    ("W", "West"),
+    ("NE", "Northeast"),
+    ("NW", "Northwest"),
+    ("SE", "Southeast"),
+    ("SW", "Southwest"),
+    // Street suffixes
+    ("ST", "Street"),
+    ("AVE", "Avenue"),
+    ("RD", "Road"),
+    ("BLVD", "Boulevard"),
+    ("DR", "Drive"),
+    ("LN", "Lane"),
+    ("CT", "Court"),
+    ("PL", "Place"),
+    ("CIR", "Circle"),
+    ("TER", "Terrace"),
+    ("PKWY", "Parkway"),
+    ("HWY", "Highway"),
+    ("TPKE", "Turnpike"),
+    ("TP", "Turnpike"),
+    ("EXPY", "Expressway"),
+    ("ALY", "Alley"),
+];
 
-    match expanded {
-        Some(value) => Cow::Borrowed(value),
-        None => Cow::Borrowed(token),
-    }
+fn expand_token(token: &str) -> &str {
+    let key = token.trim_end_matches('.');
+    TOKEN_EXPANSIONS
+        .iter()
+        .find(|(abbr, _)| key.eq_ignore_ascii_case(abbr))
+        .map_or(token, |&(_, full)| full)
 }
 
 /// Bounded, TTL-expiring in-memory negative cache for unmatched Nominatim queries.

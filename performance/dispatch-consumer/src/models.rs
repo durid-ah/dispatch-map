@@ -4,11 +4,14 @@ use sha2::{Digest, Sha256};
 /// Canonical status progression order for emergency responders.
 /// Unrecognized status strings default to `0`.
 pub fn status_order(status: &str) -> i32 {
-    match status.to_ascii_uppercase().as_str() {
-        "DISPATCHED" => 1,
-        "ENROUTE" => 2,
-        "ARRIVED" => 3,
-        _ => 0,
+    if status.eq_ignore_ascii_case("DISPATCHED") {
+        1
+    } else if status.eq_ignore_ascii_case("ENROUTE") {
+        2
+    } else if status.eq_ignore_ascii_case("ARRIVED") {
+        3
+    } else {
+        0
     }
 }
 
