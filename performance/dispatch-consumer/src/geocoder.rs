@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use regex::{Captures, Regex};
@@ -254,15 +254,18 @@ impl NominatimClient {
         })
     }
 
+    fn cache(&self) -> MutexGuard<'_, NegativeCache> {
+        self.negative_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn is_negatively_cached(&self, raw_text: &str) -> bool {
         let query = normalize_location_query(raw_text, &self.geocode_city);
         if query.is_empty() {
             return false;
         }
-        self.negative_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&query)
+        self.cache().contains(&query)
     }
 
     /// Geocodes a raw CAD location string via Nominatim.
@@ -271,16 +274,7 @@ impl NominatimClient {
     /// Transient HTTP errors, timeouts, and invalid JSON are never cached.
     pub async fn geocode_location(&self, raw_text: &str) -> Option<(f64, f64)> {
         let query = normalize_location_query(raw_text, &self.geocode_city);
-        if query.is_empty() {
-            return None;
-        }
-
-        if self
-            .negative_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&query)
-        {
+        if query.is_empty() || self.cache().contains(&query) {
             return None;
         }
 
@@ -315,10 +309,7 @@ impl NominatimClient {
         };
 
         let Some(first) = results.first() else {
-            self.negative_cache
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(query.clone());
+            self.cache().insert(query.clone());
             warn!(raw_text = %raw_text, query = %query, "No Nominatim match");
             return None;
         };
