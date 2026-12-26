@@ -1,0 +1,15 @@
+[project]
+name = "radio-diarizer"
+version = "0.1.0"
+description = "Standalone WhisperX speaker diarization and transcription service for dispatch radio audio"
+readme = "README.md"
+# WhisperX / PyTorch / pyannote.audio are not yet compatible with the root workspace's Python 3.14+ target.
+requires-python = ">=3.10,<3.13"
+dependencies = [
+    "python-dotenv>=1.0.1",
+    "whisperx>=3.3.1",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
