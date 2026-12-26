@@ -157,6 +157,34 @@ services:
       - ./performance/radio-transcriber/models:/app/models
     restart: "no"
 
+  # ----------------------------------------------------------------------------
+  # Radio Diarizer (Python WhisperX STT + wav2vec2 alignment + pyannote diarization)
+  # Run with: docker compose --profile diarization up --build radio-diarizer
+  # ----------------------------------------------------------------------------
+  radio-diarizer:
+    profiles: ["diarization"]
+    build:
+      context: .
+      dockerfile: packages/radio-diarizer/Dockerfile
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+      AUDIO_FILE_PATH: ${AUDIO_FILE_PATH:-samples/sample_dispatch.mp3}
+      MODELS_DIR: ${MODELS_DIR:-models}
+      WHISPERX_MODEL: ${WHISPERX_MODEL:-base.en}
+      WHISPERX_DEVICE: ${WHISPERX_DEVICE:-cpu}
+      WHISPERX_COMPUTE_TYPE: ${WHISPERX_COMPUTE_TYPE:-int8}
+      WHISPERX_BATCH_SIZE: ${WHISPERX_BATCH_SIZE:-8}
+      WHISPERX_LANGUAGE: ${WHISPERX_LANGUAGE:-en}
+      WHISPERX_DIARIZE_MODEL: ${WHISPERX_DIARIZE_MODEL:-pyannote/speaker-diarization-3.1}
+      WHISPERX_MIN_SPEAKERS: ${WHISPERX_MIN_SPEAKERS:-}
+      WHISPERX_MAX_SPEAKERS: ${WHISPERX_MAX_SPEAKERS:-}
+      OUTPUT_FORMAT: ${OUTPUT_FORMAT:-text}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ./performance/radio-transcriber/samples:/app/samples:ro
+      - ./performance/radio-transcriber/models:/app/models
+    restart: "no"
+
 volumes:
   dispatch_map_pgdata:
     name: dispatch_map_pgdata

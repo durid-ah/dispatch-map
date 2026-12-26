@@ -24,6 +24,7 @@ Development Commands:
   consumer             Run the Rust dispatch consumer (performance/dispatch-consumer)
   transcriber          Run the Rust radio transcriber (performance/radio-transcriber)
   transcriber:models   Fetch and SHA-256-verify radio transcriber model weights
+  diarizer             Run the Python WhisperX speaker diarizer (packages/radio-diarizer)
   docker               Run all services in Docker Compose (dev mode)
 
 Spec-Driven Development (SDD) Commands:
@@ -77,6 +78,11 @@ case "$TARGET" in
     exec "$REPO_ROOT/scripts/fetch_transcriber_models.sh" "$@"
     ;;
 
+  diarizer|radio-diarizer)
+    log_info "Starting radio-diarizer (WhisperX)..."
+    exec uv run --project packages/radio-diarizer python packages/radio-diarizer/main.py "$@"
+    ;;
+
   docker|compose)
     log_info "Starting Docker Compose development environment..."
     exec docker compose up "$@"
@@ -103,20 +109,22 @@ case "$TARGET" in
     ;;
 
   spec:verify)
-    log_info "1/7: Validating living specifications..."
+    log_info "1/8: Validating living specifications..."
     uv run python scripts/check_specs.py
-    log_info "2/7: Running Python API tests..."
+    log_info "2/8: Running Python API tests..."
     uv run python -m unittest discover packages/api/tests
-    log_info "3/7: Running DB model contract tests..."
+    log_info "3/8: Running DB model contract tests..."
     uv run python -m unittest discover packages/db/tests
-    log_info "4/7: Running Python consumer parser fixture tests..."
+    log_info "4/8: Running Python consumer parser fixture tests..."
     uv run python -m unittest discover packages/dispatch-consumer/tests
-    log_info "5/7: Running Rust dispatch-consumer tests..."
+    log_info "5/8: Running Python radio-diarizer unit tests..."
+    uv run python -m unittest discover packages/radio-diarizer/tests
+    log_info "6/8: Running Rust dispatch-consumer tests..."
     cargo test --manifest-path performance/Cargo.toml -p dispatch-consumer
-    log_info "6/7: Checking OpenAPI schema & TypeScript contract sync..."
+    log_info "7/8: Checking OpenAPI schema & TypeScript contract sync..."
     uv run python packages/api/export_openapi.py
     npm run typegen:check --prefix packages/web
-    log_info "7/7: Running frontend build & linter..."
+    log_info "8/8: Running frontend build & linter..."
     npm run build --prefix packages/web
     npm run lint --prefix packages/web
     echo ""
