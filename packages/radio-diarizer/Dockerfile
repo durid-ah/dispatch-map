@@ -20,7 +20,7 @@ WORKDIR /app
 
 COPY packages/radio-diarizer/pyproject.toml /app/pyproject.toml
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv venv /app/.venv && uv pip install --python /app/.venv/bin/python -e .
+    uv venv /app/.venv && uv pip install --python /app/.venv/bin/python -r pyproject.toml
 
 COPY packages/radio-diarizer/ /app/
 
