@@ -9,10 +9,11 @@ This document is the canonical cross-cutting reference for **dispatch-map**, cov
 ```mermaid
 flowchart LR
     Source["Richmond Active Calls HTML"] -->|"45s poll (reqwest + scraper)"| Consumer["performance/dispatch-consumer (Rust)"]
-    Consumer <-->|"Nominatim HTTP search"| Nominatim["Nominatim Geocoder"]
-    Consumer -->|"sqlx PgPool upsert"| DB[("PostgreSQL")]
-    Migrations["packages/migrations (Alembic)"] -->|"Schema & revisions"| DB
-    DB -->|"SQLModel queries"| API["packages/api (FastAPI)"]
+    Consumer <-->|"http://nominatim-api:8080/search"| Nominatim["nominatim-api (durid-ah/geocoder ASGI)"]
+    Nominatim -->|"nominatim DB (PostGIS + hstore)"| DB[("PostgreSQL 18 + PostGIS")]
+    Consumer -->|"sqlx PgPool upsert (dispatch_map)"| DB
+    Migrations["packages/migrations (Alembic)"] -->|"Schema & revisions (dispatch_map)"| DB
+    DB -->|"SQLModel queries (dispatch_map)"| API["packages/api (FastAPI)"]
     API -->|"GET /events, GET /events/{external_id}/responders"| Web["packages/web (React 19 + Leaflet)"]
     API -.->|"Production static SPA fallback"| Web
     Samples["Local audio samples (/app/samples)"] -->|"read-only mount"| Transcriber["performance/radio-transcriber (Rust)"]

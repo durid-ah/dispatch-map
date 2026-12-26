@@ -46,7 +46,8 @@ Ingestion ([active-calls-ingestion.md](active-calls-ingestion.md)) deduplicates 
 ## 3. Interfaces & Contracts
 
 - **Config**: `NOMINATIM_URL` (default `http://localhost:8091/search`; Docker: `http://nominatim-api:8080/search`), `GEOCODE_CITY` (default `"Richmond, VA"`), `USER_AGENT` (fallback `"dispatch-map/0.1"`).
-- **Database**: `locations` ([architecture.md](../architecture.md)): `raw_text` (`UNIQUE`), nullable `latitude`/`longitude` (`double precision`), `created_at`, `updated_at`.
+- **Docker Compose (`nominatim-api` + shared `db`)**: `NOMINATIM_PASSWORD` (default `nominatim`; unprivileged login role), `NOMINATIM_VERSION` (default `5.3`), `NOMINATIM_PORT` (default `8091`), `NOMINATIM_DUMP` (default `./nominatim.dump`, gitignored custom-format `pg_restore` dump mounted read-only on first-time init).
+- **Database**: `locations` ([architecture.md](../architecture.md)): `raw_text` (`UNIQUE`), nullable `latitude`/`longitude` (`double precision`), `created_at`, `updated_at`. Shared PostgreSQL 18 + PostGIS container hosts both `dispatch_map` and `nominatim` (`postgis`, `hstore`).
 
 ## 4. Edge Cases & Failure Modes
 
@@ -56,6 +57,8 @@ Ingestion ([active-calls-ingestion.md](active-calls-ingestion.md)) deduplicates 
 | Nominatim returns `200 OK` with `[]` | Stored in 24h TTL negative cache | Skipped until TTL expiry or eviction; null coordinates |
 | HTTP error, timeout, invalid JSON | Logged; **not** negative-cached | Retried on future polls |
 | Missing/non-numeric `lat`/`lon` | Logged | Remains ungeocoded; poll continues |
+| `NOMINATIM_DUMP` missing on first boot | Docker creates an empty directory; `13-nominatim-restore.sh` logs a warning and skips restore | `nominatim` DB starts empty until volume is recreated with a valid dump |
+| Existing Postgres volume on upgrade | `/docker-entrypoint-initdb.d/` scripts do not re-run | Requires `docker compose down -v` so `nominatim` role, DB, and dump initialize |
 
 ## 5. Verification
 
