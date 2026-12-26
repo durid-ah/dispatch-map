@@ -1,0 +1,140 @@
+services:
+  # ----------------------------------------------------------------------------
+  # PostgreSQL Database Service (original standalone setup without Nominatim)
+  # ----------------------------------------------------------------------------
+  db:
+    image: postgres:18.4-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dispatch}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dispatch}
+      POSTGRES_DB: ${POSTGRES_DB:-dispatch_map}
+    ports:
+      - "${POSTGRES_PORT:-5430}:5432"
+    volumes:
+      - dispatch_map_pgdata:/var/lib/postgresql
+      - ./docker/postgres/init/001_schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dispatch} -d ${POSTGRES_DB:-dispatch_map}"]
+      interval: 3s
+      timeout: 3s
+      retries: 5
+      start_period: 3s
+    restart: unless-stopped
+
+  # ----------------------------------------------------------------------------
+  # Database Migrations Runner (Runs alembic upgrade head and exits)
+  # ----------------------------------------------------------------------------
+  migrations:
+    build:
+      context: .
+      dockerfile: packages/migrations/Dockerfile
+    environment:
+      DB_URL: postgresql://${POSTGRES_USER:-dispatch}:${POSTGRES_PASSWORD:-dispatch}@db:5432/${POSTGRES_DB:-dispatch_map}
+    volumes:
+      - ./packages/migrations:/app/packages/migrations
+      - ./packages/db:/app/packages/db
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  # ----------------------------------------------------------------------------
+  # FastAPI API Service (Development mode with live reload)
+  # ----------------------------------------------------------------------------
+  api:
+    build:
+      context: .
+      dockerfile: packages/api/Dockerfile
+      target: development
+    environment:
+      DB_URL: postgresql://${POSTGRES_USER:-dispatch}:${POSTGRES_PASSWORD:-dispatch}@db:5432/${POSTGRES_DB:-dispatch_map}
+      ENV: ${ENV:-DEV}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - ./packages/api:/app/packages/api
+      - ./packages/db:/app/packages/db
+    depends_on:
+      db:
+        condition: service_healthy
+      migrations:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # ----------------------------------------------------------------------------
+  # Vite React Web Frontend (Development mode with HMR on port 5173)
+  # ----------------------------------------------------------------------------
+  web:
+    build:
+      context: ./packages/web
+      dockerfile: Dockerfile
+    environment:
+      VITE_API_URL: http://api:8000
+    ports:
+      - "${WEB_PORT:-5173}:5173"
+    volumes:
+      - ./packages/web:/app/packages/web
+      # Anonymous volume prevents host node_modules from conflicting with Linux container binaries
+      - /app/packages/web/node_modules
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  # ----------------------------------------------------------------------------
+  # Dispatch Consumer Service (Rust background scraper and geocoder)
+  # ----------------------------------------------------------------------------
+  consumer:
+    build:
+      context: .
+      dockerfile: performance/dispatch-consumer/Dockerfile
+    environment:
+      DB_URL: postgresql://${POSTGRES_USER:-dispatch}:${POSTGRES_PASSWORD:-dispatch}@db:5432/${POSTGRES_DB:-dispatch_map}
+      ENV: ${ENV:-DEV}
+      ACTIVE_CALLS_URL: ${ACTIVE_CALLS_URL:-https://apps.richmondgov.com/applications/activecalls/Home/ActiveCalls}
+      USER_AGENT: ${USER_AGENT:-Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/117.0}
+      NOMINATIM_URL: ${NOMINATIM_URL:-http://host.docker.internal:8091/search}
+      GEOCODE_CITY: ${GEOCODE_CITY:-Richmond, VA}
+      POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-45}
+      RUST_LOG: ${RUST_LOG:-info}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrations:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # ----------------------------------------------------------------------------
+  # Radio Transcriber (Rust local-file audio ingestion, Silero VAD & Whisper STT)
+  # ----------------------------------------------------------------------------
+  radio-transcriber:
+    build:
+      context: .
+      dockerfile: performance/radio-transcriber/Dockerfile
+    environment:
+      INGEST_MODE: ${INGEST_MODE:-file}
+      AUDIO_FILE_PATH: ${AUDIO_FILE_PATH:-samples/sample_dispatch.mp3}
+      SIMULATE_REALTIME: ${SIMULATE_REALTIME:-true}
+      SAMPLE_RATE: ${SAMPLE_RATE:-16000}
+      CHUNK_DURATION_MS: ${CHUNK_DURATION_MS:-100}
+      MODELS_DIR: ${MODELS_DIR:-models}
+      AUTO_DOWNLOAD_MODELS: ${AUTO_DOWNLOAD_MODELS:-true}
+      VAD_MODEL_PATH: ${VAD_MODEL_PATH:-}
+      WHISPER_MODEL_PATH: ${WHISPER_MODEL_PATH:-}
+      WHISPER_THREADS: ${WHISPER_THREADS:-}
+      WHISPER_INITIAL_PROMPT: ${WHISPER_INITIAL_PROMPT:-}
+      VAD_THRESHOLD: ${VAD_THRESHOLD:-0.5}
+      VAD_PRE_ROLL_MS: ${VAD_PRE_ROLL_MS:-300}
+      VAD_MIN_SPEECH_MS: ${VAD_MIN_SPEECH_MS:-250}
+      VAD_SILENCE_MS: ${VAD_SILENCE_MS:-500}
+      VAD_MAX_SPEECH_MS: ${VAD_MAX_SPEECH_MS:-28000}
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - ./performance/radio-transcriber/samples:/app/samples:ro
+      - ./performance/radio-transcriber/models:/app/models
+    restart: "no"
+
+volumes:
+  dispatch_map_pgdata:
+    name: dispatch_map_pgdata
