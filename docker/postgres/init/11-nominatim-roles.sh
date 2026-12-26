@@ -3,12 +3,8 @@ set -eu
 
 NOMINATIM_PASSWORD="${NOMINATIM_PASSWORD:-nominatim}"
 
-psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
-    DO \$\$
-    BEGIN
-      IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'nominatim') THEN
-        CREATE ROLE nominatim WITH LOGIN PASSWORD '${NOMINATIM_PASSWORD}' SUPERUSER;
-      END IF;
-    END
-    \$\$;
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
+  -v nominatim_password="$NOMINATIM_PASSWORD" <<-EOSQL
+    SELECT format('CREATE ROLE nominatim WITH LOGIN PASSWORD %L', :'nominatim_password')
+    WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'nominatim')\gexec
 EOSQL
