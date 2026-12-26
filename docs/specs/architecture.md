@@ -32,6 +32,7 @@ flowchart LR
 | `packages/dispatch-consumer` | Legacy Python consumer retained temporarily until live Rust cutover verification completes | `httpx`, `beautifulsoup4`, SQLModel |
 | `packages/api` | REST API server and production single-port SPA static host | FastAPI, SQLModel, Uvicorn |
 | `packages/web` | Interactive emergency dispatch map and call/responder inspector | React 19, TypeScript, Vite, Tailwind CSS v4, Radix UI, TanStack Query, Leaflet |
+| `packages/radio-diarizer` | Standalone speaker diarization service outside the root Python 3.14 workspace (optional Compose `diarization` profile; see [radio-diarization.md](features/radio-diarization.md)) | Python 3.10–3.12, WhisperX (`faster-whisper`, `wav2vec2`, `pyannote.audio`) |
 | `performance/` | Rust Cargo workspace (`resolver = "3"`) containing `dispatch-consumer` (active calls worker) and `radio-transcriber` (FFmpeg PCM, Silero VAD v5, Whisper STT; see [radio-transcriber.md](features/radio-transcriber.md)) | Rust, Tokio, `sqlx`, `reqwest`, `scraper`, `ort`, `whisper-rs` |
 
 ---
