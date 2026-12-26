@@ -89,7 +89,7 @@ services:
   # ----------------------------------------------------------------------------
   nominatim-api:
     build:
-      context: https://github.com/durid-ah/geocoder.git#main:docker/api
+      context: https://github.com/durid-ah/geocoder.git#b72ec0ac0922d926255cc2083a73af23887ea1cd:docker/api
       dockerfile: Dockerfile
       args:
         NOMINATIM_VERSION: ${NOMINATIM_VERSION:-5.3}
