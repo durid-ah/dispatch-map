@@ -108,6 +108,11 @@ pub const KNOWN_MODELS: &[KnownModel] = &[
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin",
         sha256: "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30",
     },
+    KnownModel {
+        filename: "wespeaker.onnx",
+        url: "https://huggingface.co/talatapp/wespeaker-voxceleb-resnet34-LM-onnx/resolve/main/wespeaker.onnx",
+        sha256: "131700f06e0f4efa9283d66f504d84aaea8c279e81cba8c7784c14d180333c61",
+    },
 ];
 
 /// Look up a built-in model entry by its filename.
@@ -360,12 +365,13 @@ mod tests {
 
     #[test]
     fn lookup_known_model_resolves_builtin_manifest_entries() {
-        assert_eq!(KNOWN_MODELS.len(), 3);
+        assert_eq!(KNOWN_MODELS.len(), 4);
 
         for expected in [
             "silero_vad.onnx",
             "ggml-base.en-q5_1.bin",
             "ggml-small.en-q5_1.bin",
+            "wespeaker.onnx",
         ] {
             let model = lookup_known_model(expected)
                 .unwrap_or_else(|| panic!("expected built-in model '{expected}'"));

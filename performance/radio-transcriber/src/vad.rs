@@ -51,7 +51,7 @@ const SILERO_SAMPLE_RATE: [i64; 1] = [VAD_SAMPLE_RATE as i64];
 
 static ORT_ENV: OnceLock<std::result::Result<Environment, String>> = OnceLock::new();
 
-fn ort_environment() -> Result<Environment, VadError> {
+pub(crate) fn ort_environment() -> Result<Environment, VadError> {
     match ORT_ENV.get_or_init(|| {
         ort::init()
             .with_name("radio-transcriber")

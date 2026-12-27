@@ -36,10 +36,11 @@ Fetch and SHA-256-verify radio-transcriber model weights into MODELS_DIR
 Models:
   silero_vad.onnx          Silero VAD v5 ONNX model (default)
   ggml-base.en-q5_1.bin    Whisper base.en Q5_1 GGML weights (default)
+  wespeaker.onnx           WeSpeaker ResNet34-LM speaker embedding ONNX model (default)
   ggml-small.en-q5_1.bin   Whisper small.en Q5_1 GGML weights (optional)
-  all                      Fetch all three built-in models
+  all                      Fetch all four built-in models
 
-When called with no arguments, fetches silero_vad.onnx and ggml-base.en-q5_1.bin.
+When called with no arguments, fetches silero_vad.onnx, ggml-base.en-q5_1.bin, and wespeaker.onnx.
 EOF
 }
 
@@ -66,6 +67,9 @@ resolve_model_url() {
     ggml-small.en-q5_1.bin)
       echo "${WHISPER_SMALL_URL:-https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin}"
       ;;
+    wespeaker.onnx)
+      echo "${WESPEAKER_URL:-https://huggingface.co/talatapp/wespeaker-voxceleb-resnet34-LM-onnx/resolve/main/wespeaker.onnx}"
+      ;;
     *)
       return 1
       ;;
@@ -83,6 +87,9 @@ resolve_model_sha256() {
     ggml-small.en-q5_1.bin)
       echo "${WHISPER_SMALL_SHA256:-bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30}"
       ;;
+    wespeaker.onnx)
+      echo "${WESPEAKER_SHA256:-131700f06e0f4efa9283d66f504d84aaea8c279e81cba8c7784c14d180333c61}"
+      ;;
     *)
       return 1
       ;;
@@ -94,7 +101,7 @@ fetch_model() {
   local url expected_sha target part actual_sha
 
   if ! url="$(resolve_model_url "$name")" || ! expected_sha="$(resolve_model_sha256 "$name")"; then
-    log_error "Unknown model '$name'. Supported: silero_vad.onnx, ggml-base.en-q5_1.bin, ggml-small.en-q5_1.bin, all"
+    log_error "Unknown model '$name'. Supported: silero_vad.onnx, ggml-base.en-q5_1.bin, wespeaker.onnx, ggml-small.en-q5_1.bin, all"
     return 1
   fi
 
@@ -141,7 +148,7 @@ main() {
         return 0
         ;;
       all)
-        requested+=("silero_vad.onnx" "ggml-base.en-q5_1.bin" "ggml-small.en-q5_1.bin")
+        requested+=("silero_vad.onnx" "ggml-base.en-q5_1.bin" "wespeaker.onnx" "ggml-small.en-q5_1.bin")
         ;;
       *)
         requested+=("$arg")
@@ -150,7 +157,7 @@ main() {
   done
 
   if [ ${#requested[@]} -eq 0 ]; then
-    requested=("silero_vad.onnx" "ggml-base.en-q5_1.bin")
+    requested=("silero_vad.onnx" "ggml-base.en-q5_1.bin" "wespeaker.onnx")
   fi
 
   for model in "${requested[@]}"; do
