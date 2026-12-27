@@ -86,6 +86,25 @@ pub struct TranscriptOutput {
     pub inference_ms: u64,
 }
 
+/// Error returned by a [`SpeakerEmbedder`] implementation.
+#[derive(Debug, thiserror::Error)]
+pub enum SpeakerError {
+    #[error("failed to initialize ONNX Runtime environment: {0}")]
+    OrtInit(String),
+    #[error("failed to configure speaker embedding session: {0}")]
+    OrtConfig(String),
+    #[error("failed to load speaker embedding model from '{}': {reason}", path.display())]
+    ModelLoad { path: PathBuf, reason: String },
+    #[error("speaker embedding inference failed: {0}")]
+    Inference(String),
+}
+
+/// Extracts a fixed-dimension voice embedding from 16 kHz mono `f32` audio.
+pub trait SpeakerEmbedder: Send {
+    /// Return an embedding vector representing the speaker's voice.
+    fn embed(&mut self, samples_f32: &[f32]) -> Result<Vec<f32>, SpeakerError>;
+}
+
 /// Scores fixed 512-sample (32 ms @ 16 kHz) frames for speech probability.
 pub trait FrameSpeechScorer {
     /// Return the probability in `[0.0, 1.0]` that `frame_512` contains speech.

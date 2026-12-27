@@ -7,6 +7,7 @@ pub mod config;
 pub mod file_ingest;
 pub mod models;
 pub mod pipeline;
+pub mod speaker;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod transcriber;
