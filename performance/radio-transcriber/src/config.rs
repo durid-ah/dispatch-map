@@ -35,7 +35,7 @@ pub const DEFAULT_MODELS_DIR: &str = "models";
 pub const DEFAULT_AUTO_DOWNLOAD_MODELS: bool = true;
 pub const DEFAULT_VAD_MODEL_FILE: &str = "silero_vad.onnx";
 pub const DEFAULT_WHISPER_MODEL_FILE: &str = "ggml-base.en-q5_1.bin";
-pub const DEFAULT_SPEAKER_MODEL_FILE: &str = "speaker_embedding.onnx";
+pub const DEFAULT_SPEAKER_MODEL_FILE: &str = "wespeaker.onnx";
 /// Upper bound for the default `WHISPER_THREADS` value.
 pub const MAX_DEFAULT_WHISPER_THREADS: u32 = 4;
 pub const DEFAULT_VAD_THRESHOLD: f32 = 0.5;
@@ -110,7 +110,7 @@ pub struct Config {
     pub vad_silence_ms: u32,
     /// Force-split segments longer than this, in `(VAD_MIN_SPEECH_MS..=29500]` ms.
     pub vad_max_speech_ms: u32,
-    /// ONNX speaker embedding model (defaults to `<MODELS_DIR>/speaker_embedding.onnx`).
+    /// ONNX speaker embedding model (defaults to `<MODELS_DIR>/wespeaker.onnx`).
     pub speaker_model_path: PathBuf,
     /// Cosine similarity threshold in `(0.0, 1.0]` for reusing a speaker ID.
     pub speaker_similarity_threshold: f32,
@@ -406,7 +406,7 @@ mod tests {
         assert_eq!(cfg.vad_max_speech_ms, 28_000);
         assert_eq!(
             cfg.speaker_model_path,
-            PathBuf::from("models/speaker_embedding.onnx")
+            PathBuf::from("models/wespeaker.onnx")
         );
         assert_eq!(
             cfg.speaker_similarity_threshold,
@@ -440,7 +440,7 @@ mod tests {
         );
         assert_eq!(
             derived.speaker_model_path,
-            PathBuf::from("/app/models/speaker_embedding.onnx")
+            PathBuf::from("/app/models/wespeaker.onnx")
         );
 
         let cfg = Config::from_env(env(&[

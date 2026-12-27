@@ -232,16 +232,29 @@ fn update_centroid(centroid: &mut [f32], sample_count: u64, next_normalized: &[f
     }
 }
 
-/// ONNX Runtime speaker embedding backend accepting `[1, N]` 16 kHz mono `f32`
-/// waveforms and returning a 1D/2D `f32` voice embedding tensor.
+/// Number of speaker slots expected by `wespeaker.onnx`.
+const WESPEAKER_SLOTS: usize = 1;
+/// Fixed waveform length (10 s @ 16 kHz) expected by `wespeaker.onnx`.
+const WESPEAKER_WAVEFORM_SAMPLES: usize = 160_000;
+/// Frame mask length expected by `wespeaker.onnx`.
+const WESPEAKER_MASK_FRAMES: usize = 589;
+/// Output embedding dimension produced per slot by `wespeaker.onnx`.
+const WESPEAKER_EMBED_DIM: usize = 256;
+
+/// ONNX Runtime speaker embedding backend for `wespeaker.onnx`
+/// (`talatapp/wespeaker-voxceleb-resnet34-LM-onnx`).
+///
+/// The model bakes STFT, 80-bin mel filterbank, and CMN directly into the ONNX
+/// graph, accepting raw 16 kHz mono `f32` audio in `waveform: [1, 160_000]` and
+/// an active-frame `mask: [1, 589]`, returning `embedding: [1, 256]`.
 pub struct OnnxSpeakerEmbedder {
     session: Session,
-    input_name: String,
-    output_name: String,
+    waveform_buf: Vec<f32>,
+    mask_buf: Vec<f32>,
 }
 
 impl OnnxSpeakerEmbedder {
-    /// Load an ONNX speaker embedding model from `model_path` with `intra_threads = 1`.
+    /// Load `wespeaker.onnx` from `model_path` with `intra_threads = 1`.
     pub fn new(model_path: &Path) -> Result<Self, SpeakerError> {
         let env = ort_environment().map_err(|e| SpeakerError::OrtInit(e.to_string()))?;
         let session = Session::builder(&env)
@@ -254,27 +267,10 @@ impl OnnxSpeakerEmbedder {
                 reason: e.to_string(),
             })?;
 
-        let input_name = session
-            .inputs()
-            .first()
-            .map(|i| i.name().to_string())
-            .ok_or_else(|| SpeakerError::ModelLoad {
-                path: model_path.to_path_buf(),
-                reason: "model defines no input tensors".to_string(),
-            })?;
-        let output_name = session
-            .outputs()
-            .first()
-            .map(|o| o.name().to_string())
-            .ok_or_else(|| SpeakerError::ModelLoad {
-                path: model_path.to_path_buf(),
-                reason: "model defines no output tensors".to_string(),
-            })?;
-
         Ok(Self {
             session,
-            input_name,
-            output_name,
+            waveform_buf: vec![0.0_f32; WESPEAKER_SLOTS * WESPEAKER_WAVEFORM_SAMPLES],
+            mask_buf: vec![0.0_f32; WESPEAKER_SLOTS * WESPEAKER_MASK_FRAMES],
         })
     }
 }
@@ -287,30 +283,52 @@ impl SpeakerEmbedder for OnnxSpeakerEmbedder {
             ));
         }
 
-        let input_tensor = TensorRef::from_array_view(([1usize, samples_f32.len()], samples_f32))
-            .map_err(|e| {
-            SpeakerError::Inference(format!("failed to build input tensor: {e}"))
-        })?;
+        // Populate with up to 10 s of audio; zero-pad any remainder.
+        self.waveform_buf.fill(0.0);
+        self.mask_buf.fill(0.0);
+
+        let copy_len = samples_f32.len().min(WESPEAKER_WAVEFORM_SAMPLES);
+        self.waveform_buf[..copy_len].copy_from_slice(&samples_f32[..copy_len]);
+
+        let active_frames = (copy_len * WESPEAKER_MASK_FRAMES / WESPEAKER_WAVEFORM_SAMPLES)
+            .clamp(1, WESPEAKER_MASK_FRAMES);
+        self.mask_buf[..active_frames].fill(1.0);
+
+        let waveform_tensor = TensorRef::from_array_view((
+            [WESPEAKER_SLOTS, WESPEAKER_WAVEFORM_SAMPLES],
+            self.waveform_buf.as_slice(),
+        ))
+        .map_err(|e| SpeakerError::Inference(format!("failed to build waveform tensor: {e}")))?;
+
+        let mask_tensor = TensorRef::from_array_view((
+            [WESPEAKER_SLOTS, WESPEAKER_MASK_FRAMES],
+            self.mask_buf.as_slice(),
+        ))
+        .map_err(|e| SpeakerError::Inference(format!("failed to build mask tensor: {e}")))?;
 
         let outputs = self
             .session
-            .run(ort::inputs![self.input_name.as_str() => input_tensor])
+            .run(ort::inputs! {
+                "waveform" => waveform_tensor,
+                "mask" => mask_tensor,
+            })
             .map_err(|e| SpeakerError::Inference(e.to_string()))?;
 
-        let output_value = outputs.get(self.output_name.as_str()).ok_or_else(|| {
-            SpeakerError::Inference(format!("missing output tensor '{}'", self.output_name))
-        })?;
+        let output_value = outputs
+            .get("embedding")
+            .ok_or_else(|| SpeakerError::Inference("missing output tensor 'embedding'".into()))?;
 
         let (_, data) = output_value.try_extract_tensor::<f32>().map_err(|e| {
             SpeakerError::Inference(format!("failed to extract f32 embedding tensor: {e}"))
         })?;
-        if data.is_empty() {
-            return Err(SpeakerError::Inference(
-                "model returned an empty embedding vector".to_string(),
-            ));
+        if data.len() < WESPEAKER_EMBED_DIM {
+            return Err(SpeakerError::Inference(format!(
+                "expected at least {WESPEAKER_EMBED_DIM} embedding values, got {}",
+                data.len()
+            )));
         }
 
-        Ok(data.to_vec())
+        Ok(data[..WESPEAKER_EMBED_DIM].to_vec())
     }
 }
 
