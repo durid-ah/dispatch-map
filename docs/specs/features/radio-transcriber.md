@@ -59,7 +59,7 @@ tests:
 - **Shutdown**:
   - Clean EOF: the VAD worker flushes any partial frame and open utterance, STT drains queued segments, final counters are logged, exit `0`.
   - `Ctrl+C`/`SIGTERM`: workers cancel immediately without waiting on pending STT; `ffmpeg` is killed and reaped; exit `0`.
-- **Model provisioning**: a built-in manifest pins `silero_vad.onnx` (v5.1.2), `ggml-base.en-q5_1.bin`, and `ggml-small.en-q5_1.bin` with SHA-256 digests. Missing manifest models auto-download (when enabled) via an atomic `.part.<pid>` rename. Custom models only need to be non-empty files. Weights are git-ignored.
+- **Model provisioning**: a built-in manifest pins `silero_vad.onnx` (v5.1.2), `ggml-base.en-q5_1.bin`, `ggml-small.en-q5_1.bin`, and `wespeaker.onnx` (WeSpeaker ResNet34-LM) with SHA-256 digests. Missing manifest models auto-download (when enabled) via an atomic `.part.<pid>` rename. Custom models only need to be non-empty files. Weights are git-ignored.
 
 ## 3. Interfaces & Contracts
 
@@ -84,7 +84,7 @@ tests:
   | `VAD_MIN_SPEECH_MS` | `250` | > 0 |
   | `VAD_SILENCE_MS` | `500` | > 0 |
   | `VAD_MAX_SPEECH_MS` | `28000` | `(VAD_MIN_SPEECH_MS, 29500]` |
-  | `SPEAKER_MODEL_PATH` | `<MODELS_DIR>/speaker_embedding.onnx` | existing non-empty ONNX file |
+  | `SPEAKER_MODEL_PATH` | `<MODELS_DIR>/wespeaker.onnx` | |
   | `SPEAKER_SIMILARITY_THRESHOLD` | `0.70` | `(0.0, 1.0]` |
   | `SPEAKER_MIN_EMBED_MS` | `1000` | > 0 |
   | `SPEAKER_MAX_SPEAKERS` | `64` | > 0 |
