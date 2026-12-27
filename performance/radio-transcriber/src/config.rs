@@ -35,6 +35,7 @@ pub const DEFAULT_MODELS_DIR: &str = "models";
 pub const DEFAULT_AUTO_DOWNLOAD_MODELS: bool = true;
 pub const DEFAULT_VAD_MODEL_FILE: &str = "silero_vad.onnx";
 pub const DEFAULT_WHISPER_MODEL_FILE: &str = "ggml-base.en-q5_1.bin";
+pub const DEFAULT_SPEAKER_MODEL_FILE: &str = "speaker_embedding.onnx";
 /// Upper bound for the default `WHISPER_THREADS` value.
 pub const MAX_DEFAULT_WHISPER_THREADS: u32 = 4;
 pub const DEFAULT_VAD_THRESHOLD: f32 = 0.5;
@@ -45,6 +46,12 @@ pub const DEFAULT_VAD_SILENCE_MS: u32 = 500;
 pub const DEFAULT_VAD_MAX_SPEECH_MS: u32 = 28_000;
 /// Upper bound for `VAD_MAX_SPEECH_MS`, keeping segments inside Whisper's 30 s window.
 pub const MAX_VAD_MAX_SPEECH_MS: u32 = 29_500;
+/// Default cosine similarity threshold for matching an existing speaker embedding.
+pub const DEFAULT_SPEAKER_SIMILARITY_THRESHOLD: f32 = 0.70;
+/// Default minimum utterance duration (ms) allowed to seed or update a speaker centroid.
+pub const DEFAULT_SPEAKER_MIN_EMBED_MS: u32 = 1_000;
+/// Default cap on distinct speaker profiles retained in memory.
+pub const DEFAULT_SPEAKER_MAX_SPEAKERS: usize = 64;
 
 /// Source from which audio is ingested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +110,14 @@ pub struct Config {
     pub vad_silence_ms: u32,
     /// Force-split segments longer than this, in `(VAD_MIN_SPEECH_MS..=29500]` ms.
     pub vad_max_speech_ms: u32,
+    /// ONNX speaker embedding model (defaults to `<MODELS_DIR>/speaker_embedding.onnx`).
+    pub speaker_model_path: PathBuf,
+    /// Cosine similarity threshold in `(0.0, 1.0]` for reusing a speaker ID.
+    pub speaker_similarity_threshold: f32,
+    /// Minimum utterance duration (ms) allowed to seed or update a speaker centroid.
+    pub speaker_min_embed_ms: u32,
+    /// Maximum number of speaker profiles retained in memory (`> 0`).
+    pub speaker_max_speakers: usize,
 }
 
 impl Config {
@@ -245,6 +260,38 @@ impl Config {
             });
         }
 
+        let speaker_model_path = get("SPEAKER_MODEL_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| models_dir.join(DEFAULT_SPEAKER_MODEL_FILE));
+
+        let speaker_similarity_threshold = match get("SPEAKER_SIMILARITY_THRESHOLD") {
+            Some(raw) => {
+                parse_vad_threshold(&raw).map_err(|reason| ConfigError::InvalidEnvVar {
+                    key: "SPEAKER_SIMILARITY_THRESHOLD",
+                    reason,
+                })?
+            }
+            None => DEFAULT_SPEAKER_SIMILARITY_THRESHOLD,
+        };
+
+        let speaker_min_embed_ms = match get("SPEAKER_MIN_EMBED_MS") {
+            Some(raw) => parse_positive_u32(&raw).map_err(|reason| ConfigError::InvalidEnvVar {
+                key: "SPEAKER_MIN_EMBED_MS",
+                reason,
+            })?,
+            None => DEFAULT_SPEAKER_MIN_EMBED_MS,
+        };
+
+        let speaker_max_speakers = match get("SPEAKER_MAX_SPEAKERS") {
+            Some(raw) => parse_positive_u32(&raw)
+                .map(|v| v as usize)
+                .map_err(|reason| ConfigError::InvalidEnvVar {
+                    key: "SPEAKER_MAX_SPEAKERS",
+                    reason,
+                })?,
+            None => DEFAULT_SPEAKER_MAX_SPEAKERS,
+        };
+
         Ok(Config {
             ingest_mode,
             audio_file_path,
@@ -263,6 +310,10 @@ impl Config {
             vad_min_speech_ms,
             vad_silence_ms,
             vad_max_speech_ms,
+            speaker_model_path,
+            speaker_similarity_threshold,
+            speaker_min_embed_ms,
+            speaker_max_speakers,
         })
     }
 }
@@ -353,6 +404,16 @@ mod tests {
         assert_eq!(cfg.vad_min_speech_ms, 250);
         assert_eq!(cfg.vad_silence_ms, 500);
         assert_eq!(cfg.vad_max_speech_ms, 28_000);
+        assert_eq!(
+            cfg.speaker_model_path,
+            PathBuf::from("models/speaker_embedding.onnx")
+        );
+        assert_eq!(
+            cfg.speaker_similarity_threshold,
+            DEFAULT_SPEAKER_SIMILARITY_THRESHOLD
+        );
+        assert_eq!(cfg.speaker_min_embed_ms, DEFAULT_SPEAKER_MIN_EMBED_MS);
+        assert_eq!(cfg.speaker_max_speakers, DEFAULT_SPEAKER_MAX_SPEAKERS);
 
         let with_blanks = Config::from_env(env(&[
             ("INGEST_MODE", ""),
@@ -377,6 +438,10 @@ mod tests {
             derived.whisper_model_path,
             PathBuf::from("/app/models/ggml-base.en-q5_1.bin")
         );
+        assert_eq!(
+            derived.speaker_model_path,
+            PathBuf::from("/app/models/speaker_embedding.onnx")
+        );
 
         let cfg = Config::from_env(env(&[
             ("INGEST_MODE", "FILE"),
@@ -396,6 +461,10 @@ mod tests {
             ("VAD_MIN_SPEECH_MS", "100"),
             ("VAD_SILENCE_MS", "800"),
             ("VAD_MAX_SPEECH_MS", "29500"),
+            ("SPEAKER_MODEL_PATH", "/opt/speaker.onnx"),
+            ("SPEAKER_SIMILARITY_THRESHOLD", "0.82"),
+            ("SPEAKER_MIN_EMBED_MS", "1500"),
+            ("SPEAKER_MAX_SPEAKERS", "12"),
         ]))
         .unwrap();
         assert_eq!(cfg.ingest_mode, IngestMode::File);
@@ -420,6 +489,10 @@ mod tests {
         assert_eq!(cfg.vad_min_speech_ms, 100);
         assert_eq!(cfg.vad_silence_ms, 800);
         assert_eq!(cfg.vad_max_speech_ms, 29_500);
+        assert_eq!(cfg.speaker_model_path, PathBuf::from("/opt/speaker.onnx"));
+        assert_eq!(cfg.speaker_similarity_threshold, 0.82);
+        assert_eq!(cfg.speaker_min_embed_ms, 1_500);
+        assert_eq!(cfg.speaker_max_speakers, 12);
 
         let zero_preroll = Config::from_env(env(&[("VAD_PRE_ROLL_MS", "0")])).unwrap();
         assert_eq!(zero_preroll.vad_pre_roll_ms, 0);
@@ -500,6 +573,10 @@ mod tests {
             ("VAD_MAX_SPEECH_MS", "-1"),
             ("VAD_MAX_SPEECH_MS", "long"),
             ("VAD_MAX_SPEECH_MS", "29501"),
+            ("SPEAKER_SIMILARITY_THRESHOLD", "0"),
+            ("SPEAKER_SIMILARITY_THRESHOLD", "1.1"),
+            ("SPEAKER_MIN_EMBED_MS", "0"),
+            ("SPEAKER_MAX_SPEAKERS", "0"),
         ] {
             let err = Config::from_env(env(&[(expected_key, bad)])).unwrap_err();
             assert!(

@@ -14,6 +14,7 @@ use radio_transcriber::config::Config;
 use radio_transcriber::file_ingest::{FileAudioIngester, FileIngestConfig};
 use radio_transcriber::models::ensure_model_file;
 use radio_transcriber::pipeline::run_pipeline;
+use radio_transcriber::speaker::{OnnxSpeakerEmbedder, SpeakerDiarizer, SpeakerRegistryConfig};
 use radio_transcriber::transcriber::{WhisperConfig, WhisperLocalTranscriber};
 use radio_transcriber::vad::{SileroVadScorer, VadConfig, VadSegmenter};
 
@@ -45,6 +46,10 @@ async fn main() -> Result<()> {
         vad_min_speech_ms = cfg.vad_min_speech_ms,
         vad_silence_ms = cfg.vad_silence_ms,
         vad_max_speech_ms = cfg.vad_max_speech_ms,
+        speaker_model_path = %cfg.speaker_model_path.display(),
+        speaker_similarity_threshold = cfg.speaker_similarity_threshold,
+        speaker_min_embed_ms = cfg.speaker_min_embed_ms,
+        speaker_max_speakers = cfg.speaker_max_speakers,
         "speech pipeline configuration"
     );
 
@@ -61,6 +66,11 @@ async fn main() -> Result<()> {
 
     ensure_model_file(&cfg.vad_model_path, cfg.auto_download_models).await?;
     ensure_model_file(&cfg.whisper_model_path, cfg.auto_download_models).await?;
+    ensure_model_file(&cfg.speaker_model_path, cfg.auto_download_models).await?;
+
+    let speaker_embedder = OnnxSpeakerEmbedder::new(&cfg.speaker_model_path)?;
+    let speaker_diarizer =
+        SpeakerDiarizer::new(speaker_embedder, SpeakerRegistryConfig::from(&cfg));
 
     let vad_scorer = SileroVadScorer::new(&cfg.vad_model_path)?;
     let segmenter = VadSegmenter::new(vad_scorer, VadConfig::from(&cfg))?;
@@ -75,7 +85,8 @@ async fn main() -> Result<()> {
         signal_token.cancel();
     });
 
-    let pipeline_result = run_pipeline(ingester, segmenter, transcriber, shutdown).await;
+    let pipeline_result =
+        run_pipeline(ingester, segmenter, transcriber, speaker_diarizer, shutdown).await;
     signal_handle.abort();
 
     let stats = pipeline_result?;
@@ -89,6 +100,7 @@ async fn main() -> Result<()> {
         transcripts_emitted = stats.transcripts_emitted,
         segments_filtered = stats.segments_filtered,
         segments_failed = stats.segments_failed,
+        speakers_seen = stats.speakers_seen,
         stopped_early = stats.stopped_early,
         "radio-transcriber finished"
     );
