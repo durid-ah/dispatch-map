@@ -1,194 +1,174 @@
-# dispatch-map
+# Dispatch Map
 
-Monorepo containing a FastAPI backend (`packages/api`), React frontend (`packages/web`), background scraper (`packages/dispatch-consumer`), shared database models (`packages/db`), database migrations (`packages/migrations`), and a Rust local-audio ingestion service (`performance/radio-transcriber`).
+Live emergency dispatch map for **Richmond, VA**. Dispatch Map polls Richmond's Active Calls feed, geocodes call locations with Nominatim, stores incident and responder status timelines in PostgreSQL, and displays everything on an interactive React + Leaflet map.
+
+## Features
+
+- **Live incident feed** — searchable, time-windowed sidebar of active calls with automatic polling
+- **Interactive map** — category-colored Leaflet markers synced with the feed and incident details
+- **Responder timelines** — unit-level status progression (`DISPATCHED` → `ENROUTE` → `ARRIVED`)
+- **Self-hosted geocoding** — local Nominatim API with PostgreSQL caching and a 24-hour negative cache
+- **Experimental radio transcriber** — standalone Rust pipeline for local audio ingestion, VAD, Whisper STT, and speaker diarization
+
+## How It Works
+
+```mermaid
+flowchart LR
+    Feed["Richmond Active Calls"] -->|"45s poll"| Consumer["dispatch-consumer (Rust)"]
+    Consumer <--> Geocoder["Nominatim API"]
+    Consumer --> DB[("PostgreSQL (PostGIS for Nominatim)")]
+    DB --> API["FastAPI (packages/api)"]
+    API --> Web["React + Leaflet (packages/web)"]
+```
+
+See [docs/specs/architecture.md](docs/specs/architecture.md) for the full topology, database ERD, and API-to-TypeScript contract pipeline.
 
 ---
 
-## Quick Start with Docker Compose
+## Quick Start (Docker Compose)
 
-The easiest way to run the entire stack is with Docker Compose.
-
-### 1. Environment Setup
-
-Copy the example environment file:
+### 1. Create your `.env`
 
 ```bash
 cp .env.example .env
 ```
 
-Review `.env` to customize database credentials or ports if desired.
+### 2. Choose your Compose setup
 
-### 2. Local Development (with live-reload & HMR)
-
-Start all services (PostgreSQL, automatic migrations, FastAPI dev server, Vite dev server, and consumer worker):
+**Option A — Full stack with local Nominatim (recommended):**  
+Place a custom-format Nominatim `pg_restore` dump at `./nominatim.dump` (or point `NOMINATIM_DUMP` to it in `.env`), then run:
 
 ```bash
-# Using the helper script:
 ./run-dev.sh docker
-
-# Or directly with Docker Compose:
-docker compose up --build
+# or: docker compose up --build
 ```
 
-- **Web Frontend**: `http://localhost:5173` (Vite dev server with Hot Module Replacement, proxying API requests to FastAPI)
-- **API & Docs**: `http://localhost:8000/docs` (FastAPI Swagger UI)
-- **Database**: `localhost:5430` (`postgresql://dispatch:dispatch@localhost:5430/dispatch_map`)
+**Option B — Without a local `nominatim.dump`:**  
+Comment out or change `NOMINATIM_URL` in `.env` (`.env.example` defaults to `http://nominatim-api:8080/search`, which does not exist in this Compose file), then run the standalone Compose stack (falls back to `http://host.docker.internal:8091/search`):
 
-Code changes in `packages/web`, `packages/api`, `packages/db`, and `packages/dispatch-consumer` reload automatically inside the containers.
+```bash
+docker compose -f docker-compose.no-nominatim.yml up --build
+```
 
-### 3. Production Deployment (Single-Port Unified Service)
+> **Note:** Running `docker compose up` (or `./run-dev.sh docker`) without service names also builds and starts the experimental `radio-transcriber` container. To skip it, pass the core services explicitly (for Option A: `docker compose up --build db migrations api web nominatim-api consumer`).
 
-In production, `packages/web` is compiled directly into FastAPI's static assets directory. FastAPI serves both the React Single Page Application (SPA) and REST/SSE endpoints from port `8000`:
+Once running:
+
+| Service | URL / Address |
+|---|---|
+| Web UI (Vite HMR) | http://localhost:5173 |
+| API & Swagger Docs | http://localhost:8000/docs |
+| PostgreSQL | `postgresql://dispatch:dispatch@localhost:5430/dispatch_map` |
+| Nominatim API *(Option A)* | http://localhost:8091/search |
+
+### Production (Single Port)
+
+Builds the React SPA directly into FastAPI so both the UI and API are served from port `8000`:
 
 ```bash
 docker compose -f docker-compose.prod.yml up --build -d
 ```
 
-- Access the unified application at `http://localhost:8000`.
-- No separate frontend container or reverse proxy is required.
+Open http://localhost:8000.
 
 ---
 
-## Standalone Package Docker Builds
+## Key Configuration
 
-Each service can also be built as a standalone container image from the repository root:
+Common environment overrides (defined in [`.env.example`](.env.example) or as Compose defaults):
 
-```bash
-# FastAPI Backend (Production target - includes built React frontend):
-docker build -f packages/api/Dockerfile --target production -t dispatch-map-api:prod .
+| Variable | Default | Purpose |
+|---|---|---|
+| `POSTGRES_PORT` | `5430` | Host port mapped to PostgreSQL |
+| `API_PORT` | `8000` | Host port mapped to FastAPI *(Compose default)* |
+| `WEB_PORT` | `5173` | Host port mapped to the Vite dev server *(Compose default)* |
+| `NOMINATIM_PORT` | `8091` | Host port mapped to Nominatim *(Option A)* |
+| `NOMINATIM_DUMP` | `./nominatim.dump` | Path to the Nominatim `pg_restore` dump |
+| `GEOCODE_CITY` | `Richmond, VA` | City context appended to geocoding queries |
+| `POLL_INTERVAL_SECONDS` | `45` | Seconds between Active Calls polls *(Compose default)* |
 
-# FastAPI Backend (Development target):
-docker build -f packages/api/Dockerfile --target development -t dispatch-map-api:dev .
-
-# Dispatch Consumer Worker:
-docker build -f packages/dispatch-consumer/Dockerfile -t dispatch-map-consumer:latest .
-
-# Database Migrations Runner:
-docker build -f packages/migrations/Dockerfile -t dispatch-map-migrations:latest .
-
-# Web Frontend (Vite Dev Server):
-docker build -f packages/web/Dockerfile -t dispatch-map-web:dev packages/web
-
-# Radio Transcriber (Rust + FFmpeg):
-docker build -f performance/radio-transcriber/Dockerfile -t dispatch-map-radio-transcriber:latest .
-```
+See [`.env.example`](.env.example) for database URLs, scraper headers, and transcriber options.
 
 ---
 
 ## Local Development (Without Docker)
 
-You can also run services individually on your host machine.
+**Prerequisites:** [uv](https://docs.astral.sh/uv/) (Python 3.14+), Node.js 20+, Rust (`cargo`), and a running PostgreSQL instance.
 
-### Prerequisites
-
-- [uv](https://docs.astral.sh/uv/) for Python package management
-- Node.js 20+ and npm
-- A running PostgreSQL instance (e.g. `docker build -t dispatch-map-postgres docker/postgres && docker run -d --name dispatch-map-db -p 5432:5432 -v dispatch_map_pgdata:/var/lib/postgresql/data dispatch-map-postgres`)
-
-### Running Services with `./run-dev.sh`
+If you copied `.env.example` to `.env`, uncomment the host-side values for `DB_URL`, `NOMINATIM_URL`, and `VITE_API_URL` (the defaults use Docker-internal hostnames `db`, `nominatim-api`, and `api`, which fail on the host):
 
 ```bash
-# Terminal 1 — API (FastAPI)
-./run-dev.sh api
-
-# Terminal 2 — Web (React / Vite)
-./run-dev.sh web
-
-# Terminal 3 — Consumer (Scraper worker)
-./run-dev.sh consumer
-
-# Terminal 4 — Radio Transcriber (Rust; requires cargo + ffmpeg on PATH)
-./run-dev.sh transcriber
+./run-dev.sh api       # FastAPI dev server (packages/api)
+./run-dev.sh web       # React/Vite frontend (packages/web)
+./run-dev.sh consumer  # Rust active-calls worker (performance/dispatch-consumer)
 ```
 
-Or run directly:
+To run database migrations directly:
 
 ```bash
-# API
-uv run fastapi dev packages/api/main.py
-
-# Web
-npm install --prefix packages/web
-npm run dev --prefix packages/web
-
-# Consumer
-uv run --directory packages/dispatch-consumer python main.py
-
-# Migrations
 uv run --directory packages/migrations alembic upgrade head
 ```
 
 ---
 
-## Spec-Driven Development (SDD) Workflow
+## Experimental: Radio Transcriber
 
-This project follows **Living Spec-Driven Development** to prevent drift between specifications, backend Python services, and the frontend React application.
+`performance/radio-transcriber` is a standalone Rust service (no database or API dependency) that runs **FFmpeg PCM ingestion → Silero VAD v5 → Whisper STT + WeSpeaker ONNX speaker diarization**.
 
-Each active vertical capability owns one present-tense file under `docs/specs/features/<slug>.md`, indexed in [docs/specs/README.md](docs/specs/README.md), while shared topology, the PostgreSQL/SQLModel ERD, contract sync, and SPA hosting live in [docs/specs/architecture.md](docs/specs/architecture.md).
+Requires `cargo` and `ffmpeg` on `PATH` (or Docker). Place an audio file at `performance/radio-transcriber/samples/sample_dispatch.mp3` (or set `AUDIO_FILE_PATH`) before running:
 
-### Adding, Modifying, or Retiring Features
+```bash
+./run-dev.sh transcriber:models   # Download & SHA-256-verify default models
+./run-dev.sh transcriber          # Run against AUDIO_FILE_PATH
+```
 
-1. **Locate or Create the Living Feature Spec**:
-   - **Modifying a feature**: Find its spec in [docs/specs/README.md](docs/specs/README.md) (or by matching `source_files`) and update `docs/specs/features/<slug>.md` in place in the same branch/PR.
-   - **Adding a feature**: Copy the template to a kebab-case file and register it in `docs/specs/README.md`:
-     ```bash
-     cp docs/specs/templates/feature_spec_template.md docs/specs/features/your-feature-name.md
-     ```
-   - **Retiring a feature**: Delete `docs/specs/features/<slug>.md` and remove its row from `docs/specs/README.md` (git history tracks removals).
+See [docs/specs/features/radio-transcriber.md](docs/specs/features/radio-transcriber.md) for environment variables and pipeline details.
 
-2. **Define Schema & Database Contracts First**:
-   - Add/update database tables in `packages/db/src/db/models.py` and shared docs in `docs/specs/architecture.md`.
-   - Add/update API models and routers in `packages/api/schemas.py` and `packages/api/routers/`.
-   - If database models changed, create an Alembic migration:
-     ```bash
-     uv run --directory packages/migrations alembic revision --autogenerate -m "add feature tables"
-     ```
+---
 
-3. **Synchronize Contracts Automatically (Never Manual Copying)**:
-   Export the OpenAPI specification and regenerate TypeScript types:
-   ```bash
-   ./run-dev.sh spec:types
-   ```
-   This generates strict, compile-time TypeScript interfaces in `packages/web/src/types/api.generated.ts`.
+## Troubleshooting
 
-4. **Write Tests Matching Spec Requirements**:
-   - Add API endpoint test cases in `packages/api/tests/test_api.py`.
-   - Add model invariants in `packages/db/tests/test_models.py`.
-   - Add consumer parser tests in `packages/dispatch-consumer/tests/test_parser.py` if scraping/parsing logic changed.
+| Issue | Fix |
+|---|---|
+| Geocoding fails / empty `nominatim` DB (or stray `./nominatim.dump/` directory) | If `nominatim.dump` is missing, Docker mounts an empty directory and `db` still starts after logging a warning. Remove the empty directory, place the dump file at `./nominatim.dump` (or set `NOMINATIM_DUMP`), and reset the volume with `docker compose down -v` — or switch to Option B. |
+| Port already in use (`5430`, `5173`, `8000`, `8091`) | Override `POSTGRES_PORT`, `WEB_PORT`, `API_PORT`, or `NOMINATIM_PORT` in `.env`. |
+| Need to inspect service logs | Run `docker compose logs -f consumer api db`. |
+| Clean database reset | Run `docker compose down -v` to remove the `dispatch_map_pgdata` volume, then start again. |
+| Frontend types out of sync with API | Run `./run-dev.sh spec:types`. |
 
-5. **Validate Specs, Code & Contracts Before Committing**:
-   Run the standalone living-spec validator or the full verification suite:
-   ```bash
-   ./run-dev.sh spec:check
-   ./run-dev.sh spec:verify
-   ```
+---
 
-See [docs/specs/README.md](docs/specs/README.md) for the Feature Catalog, templates, and conventions.
+## Contributing & Living Specs
+
+Dispatch Map uses **Living Spec-Driven Development** — every feature has one present-tense spec under `docs/specs/features/` indexed in [docs/specs/README.md](docs/specs/README.md).
+
+Before committing:
+
+```bash
+./run-dev.sh spec:check    # Validate specs, catalog sync, and links
+./run-dev.sh spec:types    # Regenerate TypeScript types from FastAPI OpenAPI
+./run-dev.sh spec:verify   # Run full gate (specs, Python & dispatch-consumer Rust tests, typegen, build, lint)
+```
 
 ---
 
 ## Repository Structure
 
-```
-├── docker/
-│   └── postgres/               # PostgreSQL Dockerfile and initialization SQL
-├── docs/
-│   └── specs/                  # Living feature specifications, catalog, and architecture.md
+```text
+├── docker/postgres/            # PostgreSQL Dockerfile & init scripts
+├── docs/specs/                 # Living feature specs, catalog & architecture.md
 ├── packages/
-│   ├── api/                    # FastAPI backend & production SPA host
-│   ├── db/                     # Shared SQLModel database models package
-│   ├── dispatch-consumer/      # Active calls scraper & geocoder worker
+│   ├── api/                    # FastAPI REST API & production SPA host
+│   ├── db/                     # Shared SQLModel models & helpers
+│   ├── dispatch-consumer/      # Legacy Python consumer (replaced by Rust worker)
 │   ├── migrations/             # Alembic database migrations
-│   └── web/                    # React 19 + Vite frontend
+│   └── web/                    # React 19 + Vite + Leaflet frontend
 ├── performance/
-│   ├── Cargo.toml              # Rust Cargo workspace manifest
-│   └── radio-transcriber/      # Rust local-file audio ingestion service (FFmpeg)
-├── scripts/
-│   └── check_specs.py          # Living specification structure & link validator
-├── .dockerignore               # Optimized Docker build context filter
-├── .env.example                # Example environment variables
-├── docker-compose.yml          # Local development Compose orchestration
-├── docker-compose.prod.yml     # Production Compose orchestration
-├── pyproject.toml              # Root uv workspace configuration
-└── run-dev.sh                  # Development CLI runner
+│   ├── dispatch-consumer/      # Active Rust scraper & geocoder worker
+│   └── radio-transcriber/      # Experimental Rust VAD, Whisper & diarization service
+├── scripts/                    # Spec checker & model fetch scripts
+├── docker-compose.yml          # Dev Compose stack (with Nominatim)
+├── docker-compose.no-nominatim.yml  # Dev Compose stack (external Nominatim)
+├── docker-compose.prod.yml     # Single-port production Compose stack
+└── run-dev.sh                  # Task runner for dev, models & verification
 ```
