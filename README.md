@@ -16,7 +16,7 @@ Live emergency dispatch map for **Richmond, VA**. Dispatch Map polls Richmond's 
 flowchart LR
     Feed["Richmond Active Calls"] -->|"45s poll"| Consumer["dispatch-consumer (Rust)"]
     Consumer <--> Geocoder["Nominatim API"]
-    Consumer --> DB[("PostgreSQL + PostGIS")]
+    Consumer --> DB[("PostgreSQL (PostGIS for Nominatim)")]
     DB --> API["FastAPI (packages/api)"]
     API --> Web["React + Leaflet (packages/web)"]
 ```
@@ -147,7 +147,7 @@ Before committing:
 ```bash
 ./run-dev.sh spec:check    # Validate specs, catalog sync, and links
 ./run-dev.sh spec:types    # Regenerate TypeScript types from FastAPI OpenAPI
-./run-dev.sh spec:verify   # Run full gate (specs, Python/Rust tests, typegen, build, lint)
+./run-dev.sh spec:verify   # Run full gate (specs, Python & dispatch-consumer Rust tests, typegen, build, lint)
 ```
 
 ---
