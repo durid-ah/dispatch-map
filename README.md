@@ -115,11 +115,11 @@ uv run --directory packages/migrations alembic upgrade head
 
 `performance/radio-transcriber` is a standalone Rust service (no database or API dependency) that runs **FFmpeg PCM ingestion → Silero VAD v5 → Whisper STT + WeSpeaker ONNX speaker diarization**.
 
-Requires `cargo` and `ffmpeg` on `PATH` (or Docker):
+Requires `cargo` and `ffmpeg` on `PATH` (or Docker). Place an audio file at `performance/radio-transcriber/samples/sample_dispatch.mp3` (or set `AUDIO_FILE_PATH`) before running:
 
 ```bash
 ./run-dev.sh transcriber:models   # Download & SHA-256-verify default models
-./run-dev.sh transcriber          # Run against performance/radio-transcriber/samples/
+./run-dev.sh transcriber          # Run against AUDIO_FILE_PATH
 ```
 
 See [docs/specs/features/radio-transcriber.md](docs/specs/features/radio-transcriber.md) for environment variables and pipeline details.
