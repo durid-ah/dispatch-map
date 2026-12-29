@@ -44,7 +44,7 @@ Place a custom-format Nominatim `pg_restore` dump at `./nominatim.dump` (or poin
 ```
 
 **Option B — Without a local `nominatim.dump`:**  
-Use the standalone Compose file (expects a Nominatim server at `http://host.docker.internal:8091/search`, or set `NOMINATIM_URL` in `.env`):
+Comment out or change `NOMINATIM_URL` in `.env` (`.env.example` defaults to `http://nominatim-api:8080/search`, which does not exist in this Compose file), then run the standalone Compose stack (falls back to `http://host.docker.internal:8091/search`):
 
 ```bash
 docker compose -f docker-compose.no-nominatim.yml up --build
