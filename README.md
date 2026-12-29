@@ -50,6 +50,8 @@ Comment out or change `NOMINATIM_URL` in `.env` (`.env.example` defaults to `htt
 docker compose -f docker-compose.no-nominatim.yml up --build
 ```
 
+> **Note:** Running `docker compose up` (or `./run-dev.sh docker`) without service names also builds and starts the experimental `radio-transcriber` container. To skip it, pass the core services explicitly (for Option A: `docker compose up --build db migrations api web nominatim-api consumer`).
+
 Once running:
 
 | Service | URL / Address |
