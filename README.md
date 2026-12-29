@@ -75,17 +75,17 @@ Open http://localhost:8000.
 
 ## Key Configuration
 
-Common settings in [`.env.example`](.env.example):
+Common environment overrides (defined in [`.env.example`](.env.example) or as Compose defaults):
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `POSTGRES_PORT` | `5430` | Host port mapped to PostgreSQL |
-| `API_PORT` | `8000` | Host port mapped to FastAPI |
-| `WEB_PORT` | `5173` | Host port mapped to the Vite dev server |
+| `API_PORT` | `8000` | Host port mapped to FastAPI *(Compose default)* |
+| `WEB_PORT` | `5173` | Host port mapped to the Vite dev server *(Compose default)* |
 | `NOMINATIM_PORT` | `8091` | Host port mapped to Nominatim *(Option A)* |
 | `NOMINATIM_DUMP` | `./nominatim.dump` | Path to the Nominatim `pg_restore` dump |
 | `GEOCODE_CITY` | `Richmond, VA` | City context appended to geocoding queries |
-| `POLL_INTERVAL_SECONDS` | `45` | Seconds between Active Calls polls |
+| `POLL_INTERVAL_SECONDS` | `45` | Seconds between Active Calls polls *(Compose default)* |
 
 See [`.env.example`](.env.example) for database URLs, scraper headers, and transcriber options.
 
