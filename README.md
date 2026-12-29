@@ -93,6 +93,8 @@ See [`.env.example`](.env.example) for database URLs, scraper headers, and trans
 
 **Prerequisites:** [uv](https://docs.astral.sh/uv/) (Python 3.14+), Node.js 20+, Rust (`cargo`), and a running PostgreSQL instance.
 
+If you copied `.env.example` to `.env`, uncomment the host-side values for `DB_URL`, `NOMINATIM_URL`, and `VITE_API_URL` (the defaults use Docker-internal hostnames `db`, `nominatim-api`, and `api`, which fail on the host):
+
 ```bash
 ./run-dev.sh api       # FastAPI dev server (packages/api)
 ./run-dev.sh web       # React/Vite frontend (packages/web)
