@@ -130,7 +130,7 @@ See [docs/specs/features/radio-transcriber.md](docs/specs/features/radio-transcr
 
 | Issue | Fix |
 |---|---|
-| `db` fails to start or complains about `nominatim.dump` | Place the dump at `./nominatim.dump` (or set `NOMINATIM_DUMP`), or use `docker compose -f docker-compose.no-nominatim.yml up --build`. |
+| Geocoding fails / empty `nominatim` DB (or stray `./nominatim.dump/` directory) | If `nominatim.dump` is missing, Docker mounts an empty directory and `db` still starts after logging a warning. Remove the empty directory, place the dump file at `./nominatim.dump` (or set `NOMINATIM_DUMP`), and reset the volume with `docker compose down -v` — or switch to Option B. |
 | Port already in use (`5430`, `5173`, `8000`, `8091`) | Override `POSTGRES_PORT`, `WEB_PORT`, `API_PORT`, or `NOMINATIM_PORT` in `.env`. |
 | Need to inspect service logs | Run `docker compose logs -f consumer api db`. |
 | Clean database reset | Run `docker compose down -v` to remove the `dispatch_map_pgdata` volume, then start again. |
