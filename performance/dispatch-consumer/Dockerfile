@@ -14,6 +14,7 @@ COPY performance/Cargo.toml performance/Cargo.lock ./
 COPY performance/radio-transcriber/Cargo.toml ./radio-transcriber/Cargo.toml
 COPY performance/radio-transcriber/src ./radio-transcriber/src
 COPY performance/dispatch-consumer/Cargo.toml ./dispatch-consumer/Cargo.toml
+COPY performance/dispatch-consumer/migrations ./dispatch-consumer/migrations
 COPY performance/dispatch-consumer/src ./dispatch-consumer/src
 
 # Build the release binary (target dir is a cache mount, so copy it out in the same RUN step).
