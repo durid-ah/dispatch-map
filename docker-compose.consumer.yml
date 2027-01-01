@@ -1,0 +1,91 @@
+name: dispatch-consumer
+
+services:
+  # ----------------------------------------------------------------------------
+  # PostgreSQL Database Service (Local history + Nominatim geocoding dump)
+  # ----------------------------------------------------------------------------
+  db:
+    build:
+      context: ./docker/postgres
+      dockerfile: Dockerfile
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dispatch}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dispatch}
+      POSTGRES_DB: ${POSTGRES_DB:-dispatch_map}
+      NOMINATIM_PASSWORD: ${NOMINATIM_PASSWORD:-nominatim}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5430}:5432"
+    volumes:
+      - dispatch_map_pgdata:/var/lib/postgresql
+      - ${NOMINATIM_DUMP:-./nominatim.dump}:/docker-entrypoint-initdb.d/dump/nominatim.dump:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-dispatch} -d ${POSTGRES_DB:-dispatch_map}"]
+      interval: 5s
+      timeout: 5s
+      retries: 120
+      start_period: 10s
+    shm_size: "1g"
+    restart: unless-stopped
+
+  # ----------------------------------------------------------------------------
+  # Database Migrations Runner (Runs alembic upgrade head and exits)
+  # ----------------------------------------------------------------------------
+  migrations:
+    build:
+      context: .
+      dockerfile: packages/migrations/Dockerfile
+    environment:
+      DB_URL: postgresql://${POSTGRES_USER:-dispatch}:${POSTGRES_PASSWORD:-dispatch}@db:5432/${POSTGRES_DB:-dispatch_map}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  # ----------------------------------------------------------------------------
+  # Nominatim Geocoder API (nominatim-api ASGI from durid-ah/geocoder)
+  # ----------------------------------------------------------------------------
+  nominatim-api:
+    build:
+      context: https://github.com/durid-ah/geocoder.git#b72ec0ac0922d926255cc2083a73af23887ea1cd:docker/api
+      dockerfile: Dockerfile
+      args:
+        NOMINATIM_VERSION: ${NOMINATIM_VERSION:-5.3}
+    environment:
+      NOMINATIM_DATABASE_DSN: pgsql:dbname=nominatim;user=nominatim;password=${NOMINATIM_PASSWORD:-nominatim};host=db;port=5432
+    ports:
+      - "127.0.0.1:${NOMINATIM_PORT:-8091}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ----------------------------------------------------------------------------
+  # Dispatch Consumer Service (Local scraper/geocoder + transactional outbox sync)
+  # ----------------------------------------------------------------------------
+  consumer:
+    build:
+      context: .
+      dockerfile: performance/dispatch-consumer/Dockerfile
+    environment:
+      DB_URL: postgresql://${POSTGRES_USER:-dispatch}:${POSTGRES_PASSWORD:-dispatch}@db:5432/${POSTGRES_DB:-dispatch_map}
+      ENV: ${CONSUMER_ENV:-PROD}
+      ACTIVE_CALLS_URL: ${ACTIVE_CALLS_URL:-https://apps.richmondgov.com/applications/activecalls/Home/ActiveCalls}
+      USER_AGENT: ${USER_AGENT:-Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/117.0}
+      NOMINATIM_URL: ${NOMINATIM_URL:-http://nominatim-api:8080/search}
+      GEOCODE_CITY: ${GEOCODE_CITY:-Richmond, VA}
+      POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-45}
+      API_INGEST_URL: ${API_INGEST_URL:?API_INGEST_URL is required}
+      INGEST_API_KEY: ${INGEST_API_KEY:?INGEST_API_KEY is required (generate with openssl rand -hex 32)}
+      RUST_LOG: ${RUST_LOG:-info}
+    depends_on:
+      db:
+        condition: service_healthy
+      migrations:
+        condition: service_completed_successfully
+      nominatim-api:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  dispatch_map_pgdata:
+    name: "${CONSUMER_PGDATA_VOLUME:-dispatch_map_pgdata}"

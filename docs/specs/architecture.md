@@ -12,6 +12,7 @@ flowchart LR
     Consumer <-->|"http://nominatim-api:8080/search"| Nominatim["nominatim-api (durid-ah/geocoder ASGI)"]
     Nominatim -->|"nominatim DB (PostGIS + hstore)"| DB[("PostgreSQL 18 + PostGIS")]
     Consumer -->|"sqlx PgPool upsert (dispatch_map)"| DB
+    Consumer -.->|"Optional sync_outbox -> HTTPS POST /ingest/events"| API
     Migrations["packages/migrations (Alembic)"] -->|"Schema & revisions (dispatch_map)"| DB
     DB -->|"SQLModel queries (dispatch_map)"| API["packages/api (FastAPI)"]
     API -->|"GET /events, GET /events/{external_id}/responders"| Web["packages/web (React 19 + Leaflet)"]
@@ -33,6 +34,8 @@ flowchart LR
 | `packages/api` | REST API server and production single-port SPA static host | FastAPI, SQLModel, Uvicorn |
 | `packages/web` | Interactive emergency dispatch map and call/responder inspector | React 19, TypeScript, Vite, Tailwind CSS v4, Radix UI, TanStack Query, Leaflet |
 | `performance/` | Rust Cargo workspace (`resolver = "3"`) containing `dispatch-consumer` (active calls worker) and `radio-transcriber` (FFmpeg PCM, Silero VAD v5, Whisper STT; see [radio-transcriber.md](features/radio-transcriber.md)) | Rust, Tokio, `sqlx`, `reqwest`, `scraper`, `ort`, `whisper-rs` |
+
+In split deployments, `docker-compose.consumer.yml` runs the local `db` (with Nominatim), `migrations`, `nominatim-api`, and `consumer`, while `docker-compose.cloud.yml` runs a lightweight `db` (no Nominatim), `migrations`, and `api` (`ENV=PROD` behind a TLS reverse proxy) receiving deltas via `POST /ingest/events`. All-in-one local development uses `docker-compose.yml` in single-DB mode.
 
 ---
 

@@ -71,6 +71,23 @@ docker compose -f docker-compose.prod.yml up --build -d
 
 Open http://localhost:8000.
 
+### Split Deployment (Cloud API + Local Consumer)
+
+To run `nominatim-api` and `performance/dispatch-consumer` on a local device while hosting `packages/api` + `packages/web` + a lightweight PostgreSQL database in the cloud:
+
+1. Generate a shared 32-byte key (`openssl rand -hex 32`) for `INGEST_API_KEY`.
+2. **Cloud server**: set `POSTGRES_PASSWORD` and `INGEST_API_KEY`, then start the cloud stack behind a TLS-terminating reverse proxy (Caddy, Nginx, or Cloudflare):
+   ```bash
+   docker compose -f docker-compose.cloud.yml up --build -d
+   ```
+   `api` runs with `ENV=PROD` (disabling `/openapi.json`, `/docs`, and `/redoc`) and binds to `127.0.0.1:${API_PORT:-8000}` by default (`API_BIND_ADDRESS` overrides the bind IP).
+3. **Local consumer device**: set `API_INGEST_URL=https://<your-cloud-host>/ingest/events` and `INGEST_API_KEY`, then start the consumer stack:
+   ```bash
+   docker compose -f docker-compose.consumer.yml up --build -d
+   ```
+   > **Note:** `docker-compose.consumer.yml` reuses `dispatch_map_pgdata` by default (`CONSUMER_PGDATA_VOLUME`), so do not run it simultaneously with `docker-compose.yml` on the same host.
+4. **Secret rotation & dead-letter recovery**: Update `INGEST_API_KEY` on the cloud `api` first, restart `api`, then update `INGEST_API_KEY` and restart `consumer` (pending `sync_outbox` rows retry after the `401` backoff). Inspect or replay any `status = 'failed'` rows in `sync_outbox` if a batch was dead-lettered after `400`/`422`.
+
 ---
 
 ## Key Configuration
@@ -170,5 +187,7 @@ Before committing:
 ├── docker-compose.yml          # Dev Compose stack (with Nominatim)
 ├── docker-compose.no-nominatim.yml  # Dev Compose stack (external Nominatim)
 ├── docker-compose.prod.yml     # Single-port production Compose stack
+├── docker-compose.cloud.yml    # Cloud API + lightweight PostgreSQL stack
+├── docker-compose.consumer.yml # Local consumer + Nominatim + outbox sync stack
 └── run-dev.sh                  # Task runner for dev, models & verification
 ```
