@@ -38,6 +38,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ingest/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ingest Events
+         * @description Idempotently ingest a self-contained poll-cycle delta batch.
+         */
+        post: operations["ingest_events_ingest_events_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/{full_path}": {
         parameters: {
             query?: never;
@@ -108,6 +128,81 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** IngestBatch */
+        IngestBatch: {
+            /** Locations */
+            locations?: components["schemas"]["IngestLocation"][];
+            /** Events */
+            events?: components["schemas"]["IngestEvent"][];
+            /** Responders */
+            responders?: components["schemas"]["IngestResponder"][];
+            /** Status Events */
+            status_events?: components["schemas"]["IngestStatusEvent"][];
+        };
+        /** IngestEvent */
+        IngestEvent: {
+            /** External Id */
+            external_id: string;
+            /**
+             * Time Received
+             * Format: date-time
+             */
+            time_received: string;
+            /** Call Type */
+            call_type: string;
+            /** Location */
+            location: string;
+        };
+        /** IngestLocation */
+        IngestLocation: {
+            /** Raw Text */
+            raw_text: string;
+            /** Latitude */
+            latitude?: number | null;
+            /** Longitude */
+            longitude?: number | null;
+        };
+        /** IngestResponder */
+        IngestResponder: {
+            /** External Id */
+            external_id: string;
+            /** Unit */
+            unit: string;
+            /** Agency */
+            agency: string;
+            /** Dispatch Area */
+            dispatch_area: string;
+            /** Created At */
+            created_at?: string | null;
+        };
+        /** IngestStatusEvent */
+        IngestStatusEvent: {
+            /** External Id */
+            external_id: string;
+            /** Unit */
+            unit: string;
+            /** Agency */
+            agency: string;
+            /** Dispatch Area */
+            dispatch_area: string;
+            /** Status */
+            status: string;
+            /** Created At */
+            created_at?: string | null;
+        };
+        /** IngestSummary */
+        IngestSummary: {
+            /** Locations Created */
+            locations_created: number;
+            /** Locations Updated */
+            locations_updated: number;
+            /** Events Created */
+            events_created: number;
+            /** Responders Created */
+            responders_created: number;
+            /** Status Events Created */
+            status_events_created: number;
         };
         /** ResponderRead */
         ResponderRead: {
@@ -228,6 +323,53 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    ingest_events_ingest_events_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IngestBatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestSummary"];
+                };
+            };
+            /** @description Invalid or missing Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Ingest API key is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

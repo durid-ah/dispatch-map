@@ -99,6 +99,59 @@
         }
       }
     },
+    "/ingest/events": {
+      "post": {
+        "tags": [
+          "ingest"
+        ],
+        "summary": "Ingest Events",
+        "description": "Idempotently ingest a self-contained poll-cycle delta batch.",
+        "operationId": "ingest_events_ingest_events_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IngestBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestSummary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or missing Bearer token"
+          },
+          "503": {
+            "description": "Ingest API key is not configured"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/{full_path}": {
       "get": {
         "tags": [
@@ -259,6 +312,259 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "IngestBatch": {
+        "properties": {
+          "locations": {
+            "items": {
+              "$ref": "#/components/schemas/IngestLocation"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Locations"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/IngestEvent"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Events"
+          },
+          "responders": {
+            "items": {
+              "$ref": "#/components/schemas/IngestResponder"
+            },
+            "type": "array",
+            "maxItems": 2000,
+            "title": "Responders"
+          },
+          "status_events": {
+            "items": {
+              "$ref": "#/components/schemas/IngestStatusEvent"
+            },
+            "type": "array",
+            "maxItems": 6000,
+            "title": "Status Events"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "IngestBatch"
+      },
+      "IngestEvent": {
+        "properties": {
+          "external_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "External Id"
+          },
+          "time_received": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Time Received"
+          },
+          "call_type": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Call Type"
+          },
+          "location": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Location"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "external_id",
+          "time_received",
+          "call_type",
+          "location"
+        ],
+        "title": "IngestEvent"
+      },
+      "IngestLocation": {
+        "properties": {
+          "raw_text": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Raw Text"
+          },
+          "latitude": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 90.0,
+                "minimum": -90.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latitude"
+          },
+          "longitude": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 180.0,
+                "minimum": -180.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Longitude"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "raw_text"
+        ],
+        "title": "IngestLocation"
+      },
+      "IngestResponder": {
+        "properties": {
+          "external_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "External Id"
+          },
+          "unit": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Unit"
+          },
+          "agency": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Agency"
+          },
+          "dispatch_area": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Dispatch Area"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "external_id",
+          "unit",
+          "agency",
+          "dispatch_area"
+        ],
+        "title": "IngestResponder"
+      },
+      "IngestStatusEvent": {
+        "properties": {
+          "external_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "External Id"
+          },
+          "unit": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Unit"
+          },
+          "agency": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Agency"
+          },
+          "dispatch_area": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Dispatch Area"
+          },
+          "status": {
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1,
+            "title": "Status"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "external_id",
+          "unit",
+          "agency",
+          "dispatch_area",
+          "status"
+        ],
+        "title": "IngestStatusEvent"
+      },
+      "IngestSummary": {
+        "properties": {
+          "locations_created": {
+            "type": "integer",
+            "title": "Locations Created"
+          },
+          "locations_updated": {
+            "type": "integer",
+            "title": "Locations Updated"
+          },
+          "events_created": {
+            "type": "integer",
+            "title": "Events Created"
+          },
+          "responders_created": {
+            "type": "integer",
+            "title": "Responders Created"
+          },
+          "status_events_created": {
+            "type": "integer",
+            "title": "Status Events Created"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "locations_created",
+          "locations_updated",
+          "events_created",
+          "responders_created",
+          "status_events_created"
+        ],
+        "title": "IngestSummary"
+      },
       "ResponderRead": {
         "properties": {
           "unit": {
@@ -359,6 +665,12 @@
           "type"
         ],
         "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "scheme": "bearer"
       }
     }
   }
