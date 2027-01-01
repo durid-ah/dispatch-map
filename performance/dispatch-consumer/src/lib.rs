@@ -6,3 +6,4 @@ pub mod outbox;
 pub mod parser;
 pub mod processor;
 pub mod scraper;
+pub mod sync_worker;
