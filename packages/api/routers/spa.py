@@ -1,24 +1,33 @@
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
-from config import APP_DIR
+import config
 
 router = APIRouter(tags=["spa"])
+
+RESERVED_API_DOC_PATHS = frozenset(
+    {"openapi.json", "docs", "docs/oauth2-redirect", "redoc"}
+)
 
 
 @router.get("/{full_path:path}")
 async def serve_spa(full_path: str = ""):
     """Serve the React production build, with SPA fallback for client routes."""
+    normalized = full_path.strip("/")
+    if normalized in RESERVED_API_DOC_PATHS:
+        raise HTTPException(status_code=404, detail="Not found")
+
+    app_dir = config.APP_DIR
     if full_path:
-        candidate = (APP_DIR / full_path).resolve()
+        candidate = (app_dir / full_path).resolve()
         try:
-            candidate.relative_to(APP_DIR.resolve())
+            candidate.relative_to(app_dir.resolve())
         except ValueError as exc:
             raise HTTPException(status_code=404, detail="Not found") from exc
         if candidate.is_file():
             return FileResponse(candidate)
 
-    index = APP_DIR / "index.html"
+    index = app_dir / "index.html"
     if index.is_file():
         return FileResponse(index)
 

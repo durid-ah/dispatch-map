@@ -126,6 +126,7 @@ flowchart LR
 2. Run `./run-dev.sh spec:types` to invoke [export_openapi.py](../../packages/api/export_openapi.py) (writing [openapi.json](../../packages/api/openapi.json)) and regenerate [api.generated.ts](../../packages/web/src/types/api.generated.ts) via `openapi-typescript`.
 3. Import generated types in `packages/web` through feature type aliases (such as `packages/web/src/features/events/types/index.ts`).
 4. Contract drift is rejected by `./run-dev.sh spec:verify` (`openapi-typescript --check`).
+5. When `ENV=PROD`, FastAPI disables `/openapi.json`, `/docs`, and `/redoc` at runtime (returning `404`), while offline `./run-dev.sh spec:export` remains unaffected in dev/CI.
 
 ---
 
@@ -148,6 +149,7 @@ The frontend follows a feature-sliced layout under `packages/web/src/`:
 - **Development**: Vite serves on port `5173` and proxies `/events` requests to `VITE_API_URL` (default `http://127.0.0.1:8000` locally or `http://api:8000` in Docker Compose), configured in [vite.config.ts](../../packages/web/vite.config.ts).
 - **Production**: `npm run build --prefix packages/web` outputs bundled static assets to `packages/api/static/app`. FastAPI mounts `/static` and registers [spa.py](../../packages/api/routers/spa.py) after API routers:
   - `GET /{full_path:path}` resolves requested asset paths safely inside `APP_DIR` (`candidate.relative_to(APP_DIR.resolve())` rejects traversal with `404`).
+  - Reserved OpenAPI/docs paths (`/openapi.json`, `/docs`, `/docs/oauth2-redirect`, `/redoc`) are explicitly rejected with `404` by the SPA catch-all so they never fall back to `index.html` when `ENV=PROD`.
   - Existing files are served via `FileResponse`; unknown client routes fall back to `index.html`.
   - If the frontend bundle has not been built (`index.html` missing), FastAPI returns `404` (`"Frontend not built. Run: npm run build --prefix packages/web"`).
 
