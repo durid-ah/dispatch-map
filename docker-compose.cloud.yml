@@ -1,0 +1,60 @@
+name: dispatch-cloud
+
+services:
+  # ----------------------------------------------------------------------------
+  # Lightweight PostgreSQL Database (No Nominatim / PostGIS)
+  # ----------------------------------------------------------------------------
+  db:
+    image: postgres:18.4-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dispatch}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-dispatch_map}
+    volumes:
+      - dispatch_map_cloud_pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-dispatch} -d ${POSTGRES_DB:-dispatch_map}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+
+  # ----------------------------------------------------------------------------
+  # Database Migrations Runner (Runs alembic upgrade head and exits)
+  # ----------------------------------------------------------------------------
+  migrations:
+    build:
+      context: .
+      dockerfile: packages/migrations/Dockerfile
+    environment:
+      DB_URL: postgresql://${POSTGRES_USER:-dispatch}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:-dispatch_map}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  # ----------------------------------------------------------------------------
+  # FastAPI API & Web SPA Service (Production mode behind a TLS reverse proxy)
+  # ----------------------------------------------------------------------------
+  api:
+    build:
+      context: .
+      dockerfile: packages/api/Dockerfile
+      target: production
+    environment:
+      DB_URL: postgresql://${POSTGRES_USER:-dispatch}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:-dispatch_map}
+      ENV: PROD
+      INGEST_API_KEY: ${INGEST_API_KEY:?INGEST_API_KEY is required (generate with openssl rand -hex 32)}
+    ports:
+      - "${API_BIND_ADDRESS:-127.0.0.1}:${API_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrations:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  dispatch_map_cloud_pgdata:
+    name: dispatch_map_cloud_pgdata
