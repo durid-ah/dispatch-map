@@ -35,7 +35,7 @@ flowchart LR
 | `packages/web` | Interactive emergency dispatch map and call/responder inspector | React 19, TypeScript, Vite, Tailwind CSS v4, Radix UI, TanStack Query, Leaflet |
 | `performance/` | Rust Cargo workspace (`resolver = "3"`) containing `dispatch-consumer` (active calls worker) and `radio-transcriber` (FFmpeg PCM, Silero VAD v5, Whisper STT; see [radio-transcriber.md](features/radio-transcriber.md)) | Rust, Tokio, `sqlx`, `reqwest`, `scraper`, `ort`, `whisper-rs` |
 
-In split deployments, `docker-compose.consumer.yml` runs the local `db` (with Nominatim), `migrations`, `nominatim-api`, and `consumer`, while `docker-compose.cloud.yml` runs a lightweight `db` (no Nominatim), `migrations`, and `api` (`ENV=PROD` behind a TLS reverse proxy) receiving deltas via `POST /ingest/events`. All-in-one local development uses `docker-compose.yml` in single-DB mode.
+In split deployments, `docker-compose.consumer.yml` runs the local `db` (with Nominatim), `migrations`, `nominatim-api`, and `consumer`, while `docker-compose.cloud.yml` runs a lightweight `db` (no Nominatim), `migrations`, and `api` (`ENV=PROD` behind a TLS reverse proxy) receiving deltas via `POST /ingest/events` ([cloud-ingest-api.md](features/cloud-ingest-api.md), [consumer-cloud-sync.md](features/consumer-cloud-sync.md)). All-in-one local development uses `docker-compose.yml` in single-DB mode.
 
 ---
 
