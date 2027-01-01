@@ -108,6 +108,7 @@ erDiagram
   - `ARRIVED` -> `3`
   - Unrecognized status strings default to `0`.
 - **Append-Only Status Timeline**: Responder status transitions are appended as new `responder_status_events` rows rather than overwriting prior state.
+- **Consumer-Only Outbox Table**: When cloud sync is enabled, `performance/dispatch-consumer` creates and manages a consumer-only `sync_outbox` table outside `packages/migrations` so cloud databases and Alembic autogenerate remain clean.
 
 ---
 

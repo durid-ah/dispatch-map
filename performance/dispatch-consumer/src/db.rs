@@ -28,6 +28,7 @@ pub struct ResponderRow {
     pub unit: String,
     pub dispatch_area: String,
     pub agency: String,
+    pub created_at: jiff_sqlx::Timestamp,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -36,6 +37,7 @@ pub struct StatusEventRow {
     pub responder_id: i64,
     pub status: String,
     pub status_order: i32,
+    pub created_at: jiff_sqlx::Timestamp,
 }
 
 /// Creates a reusable PostgreSQL connection pool.
@@ -154,7 +156,7 @@ pub async fn get_responders_for_event(
 ) -> Result<Vec<ResponderRow>, sqlx::Error> {
     sqlx::query_as::<_, ResponderRow>(
         r#"
-        SELECT id, event_id, unit, dispatch_area, agency
+        SELECT id, event_id, unit, dispatch_area, agency, created_at
         FROM responders
         WHERE event_id = $1
         "#,
@@ -175,7 +177,7 @@ pub async fn create_responder(
         r#"
         INSERT INTO responders (event_id, unit, dispatch_area, agency)
         VALUES ($1, $2, $3, $4)
-        RETURNING id, event_id, unit, dispatch_area, agency
+        RETURNING id, event_id, unit, dispatch_area, agency, created_at
         "#,
     )
     .bind(event_id)
@@ -192,7 +194,7 @@ pub async fn latest_status(
 ) -> Result<Option<StatusEventRow>, sqlx::Error> {
     sqlx::query_as::<_, StatusEventRow>(
         r#"
-        SELECT id, responder_id, status, status_order
+        SELECT id, responder_id, status, status_order, created_at
         FROM responder_status_events
         WHERE responder_id = $1
         ORDER BY status_order DESC
@@ -214,7 +216,7 @@ pub async fn create_status_event(
         r#"
         INSERT INTO responder_status_events (responder_id, status, status_order)
         VALUES ($1, $2, $3)
-        RETURNING id, responder_id, status, status_order
+        RETURNING id, responder_id, status, status_order, created_at
         "#,
     )
     .bind(responder_id)

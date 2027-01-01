@@ -37,11 +37,11 @@ Polls Richmond's Active Calls HTML feed every `45` seconds (configurable via `PO
 - Uses a persistent `sqlx::PgPool` per worker process:
   1. Batch-fetches existing `events` by `external_id` and existing `locations` by `raw_text` outside any transaction.
   2. Resolves missing location coordinates via Nominatim ([location-geocoding.md](location-geocoding.md)) **outside** any open DB transaction.
-  3. Opens a single transaction per poll to upsert `locations`, insert new `events`/`responders`/initial `responder_status_events` for unseen `external_id` values, and for existing `events` insert unseen `(unit, agency, dispatch_area)` `responders` or append `responder_status_events` only when incoming `status_order` exceeds the highest stored `status_order` (or none exists).
+  3. Opens a single transaction per poll to upsert `locations`, insert new `events`/`responders`/initial `responder_status_events` for unseen `external_id` values, and for existing `events` insert unseen `(unit, agency, dispatch_area)` `responders` or append `responder_status_events` only when incoming `status_order` exceeds the highest stored `status_order` (or none exists). When cloud sync is enabled ([consumer-cloud-sync.md](consumer-cloud-sync.md)), any non-empty delta is enqueued into `sync_outbox` in the same transaction.
 
 ## 3. Interfaces & Contracts
 
-- **Config**: `DB_URL`, `ACTIVE_CALLS_URL`, `USER_AGENT` (fallback `dispatch-map/0.1`), `POLL_INTERVAL_SECONDS` (default `45`), `RUST_LOG` (default `info`).
+- **Config**: `DB_URL`, `ACTIVE_CALLS_URL`, `USER_AGENT` (fallback `dispatch-map/0.1`), `POLL_INTERVAL_SECONDS` (default `45`), `RUST_LOG` (default `info`), and optional cloud sync vars (`API_INGEST_URL`, `INGEST_API_KEY`).
 - **DB Tables**: `Location`, `Event`, `Responder`, `ResponderStatusEvent` ([architecture.md](../architecture.md)).
 
 ## 4. Edge Cases & Failure Modes

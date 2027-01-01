@@ -63,6 +63,7 @@ fn config_applies_defaults_and_empty_user_agent_fallback() {
     assert_eq!(cfg.geocode_city, DEFAULT_GEOCODE_CITY);
     assert_eq!(cfg.poll_interval_seconds, DEFAULT_POLL_INTERVAL_SECONDS);
     assert_eq!(cfg.env, None);
+    assert_eq!(cfg.sync, None);
 }
 
 #[test]
@@ -117,6 +118,88 @@ fn config_accepts_explicit_overrides() {
     assert_eq!(cfg.geocode_city, "Norfolk, VA");
     assert_eq!(cfg.poll_interval_seconds, 60);
     assert_eq!(cfg.env.as_deref(), Some("PROD"));
+    assert_eq!(cfg.sync, None);
+}
+
+#[test]
+fn config_validates_sync_settings_and_redacts_api_key() {
+    let only_url = HashMap::from([
+        ("DB_URL", "postgresql://u:p@localhost/db"),
+        ("ACTIVE_CALLS_URL", "https://example.com/calls"),
+        ("API_INGEST_URL", "https://api.example.com/ingest/events"),
+    ]);
+    assert_eq!(
+        Config::from_lookup(|k| only_url.get(k).map(|v| (*v).to_string())),
+        Err(ConfigError::PartialSyncConfig {
+            missing: "INGEST_API_KEY",
+        })
+    );
+
+    let only_key = HashMap::from([
+        ("DB_URL", "postgresql://u:p@localhost/db"),
+        ("ACTIVE_CALLS_URL", "https://example.com/calls"),
+        ("INGEST_API_KEY", "super-secret-token-value"),
+    ]);
+    assert_eq!(
+        Config::from_lookup(|k| only_key.get(k).map(|v| (*v).to_string())),
+        Err(ConfigError::PartialSyncConfig {
+            missing: "API_INGEST_URL",
+        })
+    );
+
+    let prod_http = HashMap::from([
+        ("DB_URL", "postgresql://u:p@localhost/db"),
+        ("ACTIVE_CALLS_URL", "https://example.com/calls"),
+        ("ENV", "PROD"),
+        ("API_INGEST_URL", "http://api.example.com/ingest/events"),
+        ("INGEST_API_KEY", "super-secret-token-value"),
+    ]);
+    assert_eq!(
+        Config::from_lookup(|k| prod_http.get(k).map(|v| (*v).to_string())),
+        Err(ConfigError::InsecureIngestUrl(
+            "http://api.example.com/ingest/events".to_string()
+        ))
+    );
+
+    let invalid_url = HashMap::from([
+        ("DB_URL", "postgresql://u:p@localhost/db"),
+        ("ACTIVE_CALLS_URL", "https://example.com/calls"),
+        ("API_INGEST_URL", "ftp://api.example.com/ingest/events"),
+        ("INGEST_API_KEY", "super-secret-token-value"),
+    ]);
+    assert_eq!(
+        Config::from_lookup(|k| invalid_url.get(k).map(|v| (*v).to_string())),
+        Err(ConfigError::InvalidIngestUrl(
+            "ftp://api.example.com/ingest/events".to_string()
+        ))
+    );
+
+    let dev_http = HashMap::from([
+        ("DB_URL", "postgresql://u:p@localhost/db"),
+        ("ACTIVE_CALLS_URL", "https://example.com/calls"),
+        ("ENV", "DEV"),
+        ("API_INGEST_URL", "http://localhost:8000/ingest/events"),
+        ("INGEST_API_KEY", "super-secret-token-value"),
+    ]);
+    let dev_cfg =
+        Config::from_lookup(|k| dev_http.get(k).map(|v| (*v).to_string())).expect("dev http ok");
+    let sync = dev_cfg.sync.as_ref().expect("sync config present");
+    assert_eq!(sync.ingest_url, "http://localhost:8000/ingest/events");
+    assert_eq!(sync.api_key.expose(), "super-secret-token-value");
+    let debug_output = format!("{dev_cfg:?}");
+    assert!(!debug_output.contains("super-secret-token-value"));
+    assert!(debug_output.contains("[REDACTED]"));
+
+    let prod_https = HashMap::from([
+        ("DB_URL", "postgresql://u:p@localhost/db"),
+        ("ACTIVE_CALLS_URL", "https://example.com/calls"),
+        ("ENV", "PROD"),
+        ("API_INGEST_URL", "https://api.example.com/ingest/events"),
+        ("INGEST_API_KEY", "super-secret-token-value"),
+    ]);
+    let prod_cfg = Config::from_lookup(|k| prod_https.get(k).map(|v| (*v).to_string()))
+        .expect("prod https ok");
+    assert!(prod_cfg.sync.is_some());
 }
 
 #[tokio::test]

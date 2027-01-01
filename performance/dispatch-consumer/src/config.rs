@@ -1,5 +1,7 @@
 use std::env;
+use std::fmt;
 
+use reqwest::Url;
 use thiserror::Error;
 
 use crate::geocoder::DEFAULT_USER_AGENT;
@@ -8,12 +10,46 @@ pub const DEFAULT_NOMINATIM_URL: &str = "http://localhost:8091/search";
 pub const DEFAULT_GEOCODE_CITY: &str = "Richmond, VA";
 pub const DEFAULT_POLL_INTERVAL_SECONDS: u64 = 45;
 
+/// Redacted wrapper for `INGEST_API_KEY` so secrets are never printed in `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct IngestApiKey(String);
+
+impl IngestApiKey {
+    pub fn new(raw: impl Into<String>) -> Self {
+        Self(raw.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for IngestApiKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IngestApiKey([REDACTED])")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncConfig {
+    pub ingest_url: String,
+    pub api_key: IngestApiKey,
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigError {
     #[error("Missing required environment variable: {0}")]
     MissingVar(&'static str),
     #[error("Invalid POLL_INTERVAL_SECONDS value '{0}': expected a positive integer")]
     InvalidPollInterval(String),
+    #[error(
+        "Partial sync configuration: both API_INGEST_URL and INGEST_API_KEY must be set together (missing {missing})"
+    )]
+    PartialSyncConfig { missing: &'static str },
+    #[error("Invalid API_INGEST_URL '{0}': expected a valid http:// or https:// URL")]
+    InvalidIngestUrl(String),
+    #[error("Insecure API_INGEST_URL '{0}': https:// is required when ENV=PROD")]
+    InsecureIngestUrl(String),
 }
 
 /// Runtime configuration loaded from environment variables (and `.env` locally).
@@ -26,6 +62,7 @@ pub struct Config {
     pub geocode_city: String,
     pub poll_interval_seconds: u64,
     pub env: Option<String>,
+    pub sync: Option<SyncConfig>,
 }
 
 impl Config {
@@ -64,6 +101,40 @@ impl Config {
         };
 
         let env = non_empty("ENV");
+        let is_prod = env
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case("PROD"));
+
+        let sync = match (non_empty("API_INGEST_URL"), non_empty("INGEST_API_KEY")) {
+            (None, None) => None,
+            (Some(_), None) => {
+                return Err(ConfigError::PartialSyncConfig {
+                    missing: "INGEST_API_KEY",
+                });
+            }
+            (None, Some(_)) => {
+                return Err(ConfigError::PartialSyncConfig {
+                    missing: "API_INGEST_URL",
+                });
+            }
+            (Some(raw_url), Some(api_key)) => {
+                let parsed = Url::parse(&raw_url)
+                    .map_err(|_| ConfigError::InvalidIngestUrl(raw_url.clone()))?;
+                match parsed.scheme() {
+                    "https" => {}
+                    "http" if !is_prod => {}
+                    "http" => return Err(ConfigError::InsecureIngestUrl(raw_url)),
+                    _ => return Err(ConfigError::InvalidIngestUrl(raw_url)),
+                }
+                if parsed.host_str().is_none() {
+                    return Err(ConfigError::InvalidIngestUrl(raw_url));
+                }
+                Some(SyncConfig {
+                    ingest_url: raw_url,
+                    api_key: IngestApiKey::new(api_key),
+                })
+            }
+        };
 
         Ok(Self {
             db_url,
@@ -73,6 +144,7 @@ impl Config {
             geocode_city,
             poll_interval_seconds,
             env,
+            sync,
         })
     }
 }
