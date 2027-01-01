@@ -9,11 +9,13 @@ source_files:
   - performance/dispatch-consumer/src/config.rs
   - performance/dispatch-consumer/src/outbox.rs
   - performance/dispatch-consumer/src/processor.rs
+  - performance/dispatch-consumer/src/sync_worker.rs
   - performance/dispatch-consumer/src/main.rs
 tests:
   - performance/dispatch-consumer/tests/http_config_tests.rs
   - performance/dispatch-consumer/tests/outbox_delta_tests.rs
   - performance/dispatch-consumer/tests/outbox_tests.rs
+  - performance/dispatch-consumer/tests/sync_worker_tests.rs
 ---
 
 # Consumer Transactional Outbox & Cloud Sync
@@ -31,6 +33,13 @@ Extends `performance/dispatch-consumer` with opt-in cloud synchronization. When 
   - `INGEST_API_KEY` is wrapped in a redacted type (`[REDACTED]` in `Debug`) and never logged or stored in `sync_outbox`.
 - **Consumer-owned schema**: On startup with sync enabled, `outbox::ensure_schema` executes `0001_sync_outbox.sql` (`CREATE TABLE IF NOT EXISTS sync_outbox` and `ix_sync_outbox_status_next_id`). Shared Alembic migrations (`packages/migrations`) are untouched so cloud databases and Alembic autogenerate never see `sync_outbox`.
 - **Transactional delta enqueue**: `process_grouped_events_with_sync` captures newly geocoded/updated location coordinates, created events, created responders, and appended status events into a self-contained `SyncDelta`, inserting one row into `sync_outbox` before `tx.commit()`. No-op poll cycles skip enqueueing.
+- **Background FIFO drain worker**: When sync is enabled, a dedicated Tokio task (`sync_worker::run`) drains `sync_outbox` (`status = 'pending' ORDER BY id ASC LIMIT 1`) on `Notify` wakeup or a `60s` idle timer without blocking the `45s` scrape/geocode loop:
+  - Strict head-of-line FIFO: if the head row's `next_attempt_at` is in the future, the worker waits rather than skipping ahead, preserving monotonic status ordering.
+  - `2xx`: deletes the outbox row immediately.
+  - `429`, `5xx`, or network/timeout errors: increments `attempt_count` and reschedules with capped exponential backoff (`min(2s * 2^attempt, 300s)`) plus jitter.
+  - `401`/`403` (auth) or `404`/`405`/`3xx` (misconfig): logs a loud error without the token and retries slowly (`300s` + jitter).
+  - `400`/`413`/`422` (non-retryable `4xx`): marks `status = 'failed'` (dead-letter) so newer rows continue draining.
+  - Stores only sanitized, truncated (`<= 200` chars) `last_error` summaries (`HTTP <code>` or `network: timeout|connect|request`).
 
 ## 3. Interfaces & Contracts
 

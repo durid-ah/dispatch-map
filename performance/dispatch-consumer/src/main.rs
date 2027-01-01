@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -8,8 +9,10 @@ use dispatch_consumer::outbox;
 use dispatch_consumer::parser::parse_active_calls;
 use dispatch_consumer::processor::process_grouped_events_with_sync;
 use dispatch_consumer::scraper::ScraperClient;
+use dispatch_consumer::sync_worker::{self, IngestClient};
 use sqlx::PgPool;
-use tracing::{error, info};
+use tokio::sync::{Notify, watch};
+use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -40,11 +43,30 @@ async fn main() -> Result<()> {
     let pool = db::create_pool(&config.db_url)
         .await
         .context("failed to connect to PostgreSQL")?;
-    if sync_enabled {
+
+    let (sync_notify, shutdown_tx, sync_handle) = if let Some(sync_cfg) = &config.sync {
         outbox::ensure_schema(&pool)
             .await
             .context("failed to initialize sync_outbox schema")?;
-    }
+        let client = IngestClient::new(
+            &sync_cfg.ingest_url,
+            sync_cfg.api_key.clone(),
+            &config.user_agent,
+        )
+        .context("failed to build cloud ingest HTTP client")?;
+        let notify = Arc::new(Notify::new());
+        let (tx, rx) = watch::channel(false);
+        let handle = tokio::spawn(sync_worker::run(
+            pool.clone(),
+            client,
+            Arc::clone(&notify),
+            rx,
+        ));
+        (Some(notify), Some(tx), Some(handle))
+    } else {
+        (None, None, None)
+    };
+
     let scraper = ScraperClient::new(&config.active_calls_url, &config.user_agent)
         .context("failed to build scraper HTTP client")?;
     let geocoder = NominatimClient::new(
@@ -58,7 +80,14 @@ async fn main() -> Result<()> {
     tokio::pin!(shutdown);
 
     loop {
-        poll_once(&pool, &scraper, &geocoder, sync_enabled).await;
+        poll_once(
+            &pool,
+            &scraper,
+            &geocoder,
+            sync_enabled,
+            sync_notify.as_deref(),
+        )
+        .await;
 
         tokio::select! {
             _ = tokio::time::sleep(poll_interval) => {}
@@ -67,6 +96,17 @@ async fn main() -> Result<()> {
                 break;
             }
         }
+    }
+
+    if let Some(tx) = shutdown_tx {
+        let _ = tx.send(true);
+    }
+    if let Some(handle) = sync_handle
+        && tokio::time::timeout(Duration::from_secs(10), handle)
+            .await
+            .is_err()
+    {
+        warn!("Timed out waiting for sync_outbox drain worker to stop");
     }
 
     pool.close().await;
@@ -79,6 +119,7 @@ async fn poll_once(
     scraper: &ScraperClient,
     geocoder: &NominatimClient,
     enqueue_outbox: bool,
+    sync_notify: Option<&Notify>,
 ) {
     let (calls, _as_of) = match scraper.fetch_active_calls().await {
         Ok(result) => result,
@@ -91,6 +132,11 @@ async fn poll_once(
     let grouped = parse_active_calls(&calls);
     match process_grouped_events_with_sync(pool, geocoder, &grouped, enqueue_outbox).await {
         Ok(summary) => {
+            if summary.outbox_enqueued
+                && let Some(notify) = sync_notify
+            {
+                notify.notify_one();
+            }
             info!(
                 grouped_events = grouped.len(),
                 events_created = summary.events_created,

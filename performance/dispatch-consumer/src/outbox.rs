@@ -1,9 +1,19 @@
 use std::collections::BTreeMap;
 
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
 
 const OUTBOX_SCHEMA_SQL: &str = include_str!("../migrations/0001_sync_outbox.sql");
+
+#[derive(Debug, Clone, FromRow)]
+pub struct OutboxRow {
+    pub id: i64,
+    pub payload_json: String,
+    pub attempt_count: i32,
+    pub next_attempt_at: jiff_sqlx::Timestamp,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LocationDelta {
@@ -240,4 +250,68 @@ pub async fn enqueue(
     .bind(payload_json)
     .fetch_one(&mut **tx)
     .await
+}
+
+/// Fetches the head-of-line pending outbox row in strict FIFO order.
+pub async fn next_pending(pool: &PgPool) -> Result<Option<OutboxRow>, sqlx::Error> {
+    sqlx::query_as::<_, OutboxRow>(
+        r#"
+        SELECT id, payload::text AS payload_json, attempt_count, next_attempt_at
+        FROM sync_outbox
+        WHERE status = 'pending'
+        ORDER BY id ASC
+        LIMIT 1
+        "#,
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+/// Deletes a successfully synced outbox row.
+pub async fn delete(pool: &PgPool, id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM sync_outbox WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Reschedules a pending outbox row after a retryable failure.
+pub async fn reschedule(
+    pool: &PgPool,
+    id: i64,
+    attempt_count: i32,
+    next_attempt_at: Timestamp,
+    last_error: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        UPDATE sync_outbox
+        SET attempt_count = $2, next_attempt_at = $3, last_error = $4
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .bind(attempt_count)
+    .bind(next_attempt_at.to_sqlx())
+    .bind(last_error)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Marks an outbox row as failed (dead-lettered) so newer rows can continue draining.
+pub async fn dead_letter(pool: &PgPool, id: i64, last_error: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        UPDATE sync_outbox
+        SET status = 'failed', last_error = $2
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .bind(last_error)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
